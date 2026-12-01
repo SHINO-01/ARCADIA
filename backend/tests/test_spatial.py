@@ -105,3 +105,47 @@ def test_plan_and_world_config():
     assert len(seen) == len(g["nodes"])
     pads = {(round(s.x, 2), round(s.y, 2)) for s in plan.sites}
     assert pads <= {(round(x, 2), round(y, 2)) for x, y in g["nodes"]}
+
+
+def _components_of(tracks):
+    from app.services.layout import components
+    net, comp = components(tracks)
+    return net, comp
+
+
+def test_layout_stays_connected_around_obstacles_and_roads():
+    """A concave field with buildings on the boundary and inside it, a tree stand and a road
+    crossing it: every farm track must still be one network, every bed and hazard reachable."""
+    field = Polygon([(0, 0), (320, 0), (320, 260), (170, 260), (170, 150), (0, 150)])
+    obstacles = [
+        {"kind": "building", "xy": [[90, -6], [125, -6], [125, 22], [90, 22]]},        # on the boundary: headland detours
+        {"kind": "building", "xy": [[210, 95], [228, 95], [228, 116], [210, 116]]},    # inside: service lane
+        {"kind": "trees", "xy": [[50, 70], [85, 70], [85, 105], [50, 105]]},           # inside: service lane
+        {"kind": "building", "xy": [[300, 180], [330, 180], [330, 205], [300, 205]]},  # across the boundary
+    ]
+    roads = [{"xy": [[-30, 40], [350, 55]], "width_m": 5.0}]                           # crosses the whole field
+    L = generate_layout(field, LayoutParams(), roads=roads, obstacles=obstacles)
+    assert len(L.sections) > 20 and L.obstacles_excluded == 4 and L.roads_used == 1
+    # one continuous headland, clear of every obstacle
+    heads = [t for t in L.tracks if t.kind == "headland"]
+    assert len(heads) == 1 and heads[0].coords[0] == heads[0].coords[-1]
+    clear = unary_union([Polygon(o["xy"]).buffer(2.9) for o in obstacles])
+    for t in L.tracks:
+        assert LineString(t.coords).intersection(clear).length == 0.0, t.id
+    # tracks never on crop (the existing invariant still holds with obstacles and a road)
+    crop = unary_union([Polygon(s.polygon) for s in L.sections]).buffer(-0.05)
+    for t in L.tracks:
+        assert LineString(t.coords).intersection(crop).length == 0.0, t.id
+    # every farm track in one component; only detected roads outside the field may be loose
+    net, comp = _components_of(L.tracks)
+    farm_comps = {comp[tuple(round(c, 2) for c in t.coords[0])] for t in L.tracks if t.kind != "road"}
+    assert len(farm_comps) == 1, L.connectivity
+    assert L.connectivity["unlinked"] == []
+    # every section's work pass and every hazard is reachable from the headland
+    hx, hy = heads[0].coords[0]
+    for s in L.sections:
+        _, d = net.route(hx, hy, *s.passes[0]["start"])
+        assert np.isfinite(d), s.id
+    for h in L.hazards:
+        _, d = net.route(hx, hy, h["x"], h["y"])
+        assert np.isfinite(d), h["id"]

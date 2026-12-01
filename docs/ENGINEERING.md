@@ -147,6 +147,7 @@ same way (`backend/app/services/layout.py`):
 | **Cross alleys** | Tracks cutting across long beds so routes do not need to go all the way round. |
 | **Yard pads and spurs** | Docks, robot storage and the repair station sit on pads outside the field, each joined to the headland by a short spur. |
 | **Roads** | Existing roads found in the satellite image become farm tracks too. |
+| **Service lanes** | A lane around every building or tree stand inside the field, so tramlines that run into an obstacle end on a track. A headland obstacle makes the headland detour inward instead. |
 
 Every section also stores its **work passes**: the tramline segments alongside it, used to plan
 seeding, weeding and spraying passes.
@@ -158,6 +159,11 @@ All tracks (headland, tramlines, alleys, spurs, roads) are joined into a graph
 tiny near-misses from geometry rounding are healed, and **Dijkstra** finds the shortest path between
 any two points. A point not on a track (a click in the middle of a bed, the position of a stranded
 robot) is first **snapped** to the nearest point on a track.
+
+The layout ends with a **connectivity repair** (`layout.connect_tracks`): any stray piece of farm track
+is joined to the main network by the shortest straight link over non-crop ground, and the result is
+reported as `connectivity` (components before and after, links added, anything left unlinked) in the
+plan report, so a farm never goes live with unreachable beds.
 
 Rule: **ground vehicles only ever drive on the track network.** The one exception is harvest
 (section 9.2). The graph is shipped to the robots too (`world_config.track_graph`, nodes and edges),
@@ -857,13 +863,10 @@ Frontend: `npx tsc -b` and `npx oxlint src`. The Webots stack is verified by run
 
 ## 16. Known limitations and open gaps
 
-* **North Field's track network is fragmented.** After the imagery-driven adaptive re-layout, the
-  headland ring is cut into pieces (most likely where road corridors and obstacles cross it), and lane
-  ends stop short of it (median gap 30 m). The network splits into 8+ components; from the yard only
-  77 of 318 sections can be reached by a ground robot, and none of the three terrain hazards. The
-  layout code needs to guarantee one connected network (joining zone tracks to the headland and
-  bridging components) before re-planning the farm. `test_twin.py` does not catch it because its
-  synthetic farm is a simple shape.
+* **Obstacle-heavy fields lose area to clearance.** Every building or tree stand inside the field
+  keeps a 3 m exclusion plus a service lane around it, and the headland detours around obstacles on the
+  boundary. North Field (97 buildings, 17 tree stands inside the drawn boundary) went from 318 to 251
+  sections when its tracks were made connected (December 2026); the old layout had 77 reachable.
 * **No Nav2 / MoveIt 2** (RAM budget): navigation is the pure-pursuit follower above with stop-and-wait
   obstacle handling; the harvester's arm is a dwell time.
 * **The UAV is kinematic**: no aerodynamics; its controller sets its pose.

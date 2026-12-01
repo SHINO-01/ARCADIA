@@ -178,11 +178,16 @@ def plan_infrastructure(fld: Field, k_docks: int | None = None, k_storage: int |
     pad_offset = params.headland_width / 2 + 9.0  # pad centre ~9 m beyond the field edge
     used_along: list[float] = []
 
+    edge = field_xy.exterior
+
+    def on_boundary(along: float) -> bool:  # not on a detour around an obstacle (a pad there would sit in it)
+        return edge.distance(ring.interpolate(along % ring.length)) < params.headland_width / 2 + 1.0
+
     def place(target_xy: tuple[float, float], min_gap: float = 30.0) -> tuple[Point, Point]:
         along = ring.project(Point(*target_xy))
         total = ring.length
-        for _ in range(40):  # keep pads apart along the headland
-            if all(min(abs(along - u), total - abs(along - u)) >= min_gap for u in used_along):
+        for _ in range(80):  # keep pads apart along the headland, and off the detours
+            if on_boundary(along) and all(min(abs(along - u), total - abs(along - u)) >= min_gap for u in used_along):
                 break
             along = (along + min_gap * 0.6) % total
         used_along.append(along)

@@ -2,12 +2,18 @@
 
 Real mechanised farms never drive on the growing area. The field is laid out as:
 
-  * headland  - a turning track just inside the boundary, all the way round;
+  * headland  - a turning track just inside the boundary, all the way round (it detours inward
+                around buildings and tree stands that sit on the boundary);
   * beds      - long rectangular strips split into ~40 m sections (the unit of crop state and work);
   * tramlines - narrow permanent lanes between beds, just wide enough for the widest vehicle;
   * alleys    - cross tracks that break very long beds, and cut tracks between management zones;
   * roads     - existing roads and tracks found in the satellite imagery, reused as farm tracks;
-  * spurs     - short tracks from the headland to the farm yard (docks, storage, repair).
+  * spurs     - short tracks from the headland to the farm yard (docks, storage, repair);
+  * service   - a lane around every obstacle inside the field, so the tramlines that run into it
+                end on a track instead of in a dead end.
+
+Every track end lies on another track: the layout ends with a connectivity repair that joins any
+stray piece to the main network over non-crop ground, and reports what it did (`connectivity`).
 
 Adaptive setup (any shape, any size):
 
@@ -35,6 +41,9 @@ from shapely import affinity, contains_xy
 from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
+from app.services.track_network import TrackNetwork, _key
+
+OBSTACLE_CLEARANCE = 3.0  # m kept free around a building or tree stand: nothing drives inside
 
 
 @dataclass
@@ -98,6 +107,7 @@ class Layout:
     roads_used: int = 0
     obstacles_excluded: int = 0
     baseline: dict = field(default_factory=dict)
+    connectivity: dict = field(default_factory=dict)
 
     def to_dict(self) -> dict:
         return {
@@ -105,7 +115,7 @@ class Layout:
             "sections": [asdict(s) for s in self.sections], "tracks": [asdict(t) for t in self.tracks],
             "beds": self.beds, "hazards": self.hazards, "field_area_m2": round(self.field_area_m2, 1),
             "crop_area_m2": round(self.crop_area_m2, 1), "track_length_m": round(self.track_length_m, 1),
-            "zones": self.zones,
+            "zones": self.zones, "connectivity": self.connectivity,
         }
 
 
@@ -358,10 +368,7 @@ def generate_layout(field_xy: Polygon, params: LayoutParams, roads: list[dict] |
     """field_xy: farm boundary in ENU metres. roads: [{xy, width_m}] from the imagery; obstacles: [{xy, kind}]."""
     p = params
     pot = potential or Potential()
-    ring_poly = _largest(field_xy.buffer(-p.headland_width / 2, join_style=2))
-    inner = field_xy.buffer(-p.headland_width, join_style=2)
-    if inner.is_empty or ring_poly.is_empty:
-        raise ValueError("field is too small for the headland width")
+    hw, lw = p.headland_width, p.lane_width
 
     # existing infrastructure found in the imagery
     road_lines, road_corr = [], []
@@ -381,8 +388,26 @@ def generate_layout(field_xy: Polygon, params: LayoutParams, roads: list[dict] |
         if len(o.get("xy", [])) >= 4:
             q = Polygon(o["xy"])
             if q.is_valid and q.intersects(field_xy):
-                obst.append(q.buffer(3.0))
-    blocked = unary_union(road_corr + obst) if (road_corr or obst) else Polygon()
+                obst.append(q.buffer(OBSTACLE_CLEARANCE))
+    obst_u = unary_union(obst) if obst else None
+
+    # headland: one continuous ring just inside the boundary. An obstacle in its way makes it detour
+    # inward (with full clearance) instead of cutting the ring into loose pieces.
+    outer = _largest(field_xy.buffer(-hw / 2, join_style=2))
+    if outer.is_empty:
+        raise ValueError("field is too small for the headland width")
+    strip = outer.exterior.buffer(hw / 2)
+    in_the_way = [q for q in _polys(obst_u)] if obst_u is not None else []
+    in_the_way = [q for q in in_the_way if q.intersects(strip)]
+    ring_poly = _largest(outer.difference(unary_union(in_the_way).buffer(hw / 2))) if in_the_way else outer
+    if ring_poly.is_empty:
+        raise ValueError("obstacles leave no room for the headland")
+    ring_poly = Polygon(ring_poly.exterior)
+    inner = ring_poly.buffer(-hw / 2, join_style=2)
+    if inner.is_empty:
+        raise ValueError("field is too small for the headland width")
+    # cropable: inside the headland, minus road corridors, minus obstacles with room for the service lane
+    blocked = unary_union(road_corr + [q.buffer(lw) for q in obst]) if (road_corr or obst) else Polygon()
     cropable = inner.difference(blocked) if not blocked.is_empty else inner
 
     fixed = None if p.orientation == "auto" else bed_axis_angle(field_xy, p.orientation)
@@ -397,10 +422,10 @@ def generate_layout(field_xy: Polygon, params: LayoutParams, roads: list[dict] |
     beds: list[dict] = []
     tracks: list[Track] = []
     lane_lines: list[LineString] = []
-    strips = unary_union([ring_poly.exterior.buffer(p.headland_width / 2 + 0.6)]
+    strips = unary_union([ring_poly.exterior.buffer(hw / 2 + 0.6)]
                          + [c.buffer(p.alley_width / 2 + 0.6, cap_style=2) for c in cuts]
-                         + [ln.buffer(w / 2 + 1.6, cap_style=2) for ln, w in road_lines])
-    obst_u = unary_union(obst) if obst else None
+                         + [ln.buffer(w / 2 + 1.6, cap_style=2) for ln, w in road_lines]
+                         + ([obst_u.buffer(lw + 0.6)] if obst_u is not None else []))  # through the service lane
     bed_idx = 0
     zone_info = []
     for zi, z in enumerate(zones):
@@ -471,11 +496,14 @@ def generate_layout(field_xy: Polygon, params: LayoutParams, roads: list[dict] |
         zone_info.append({"id": zi, "angle_deg": round(math.degrees(angle), 1), "area_m2": round(zp.area, 1), "sections": zone_secs,
                           "score": round(z["score"], 1), "bed_runs": int(z.get("segments", 0))})
 
-    head_line = LineString(ring_poly.exterior.coords)
-    head_pieces = [head_line] if obst_u is None else _lines(head_line.difference(obst_u))
-    for k, piece in enumerate(reversed(head_pieces)):
-        tracks.insert(0, Track(id="headland" if k == len(head_pieces) - 1 else f"headland-{len(head_pieces) - k}", kind="headland",
-                               width=p.headland_width, coords=_coords(piece)))
+    tracks.insert(0, Track(id="headland", kind="headland", width=hw, coords=_coords(LineString(ring_poly.exterior.coords))))
+    # service lanes around the obstacles inside the field (an obstacle on the boundary has the headland detour)
+    if obst_u is not None:
+        keep = ring_poly.buffer(0.5)
+        for k, q in enumerate(_polys(obst_u.buffer(lw / 2))):
+            for n, piece in enumerate(_lines(LineString(q.exterior.coords).intersection(keep))):
+                if piece.length > 3.0:
+                    tracks.append(Track(id=f"service-{k + 1}-{n + 1}", kind="alley", width=lw, coords=_coords(piece)))
     for k, c in enumerate(cuts):
         for piece in _lines(c.intersection(ring_poly.buffer(0.6))):
             tracks.append(Track(id=f"cut-{k + 1}", kind="alley", width=p.alley_width, coords=_coords(piece)))
@@ -483,6 +511,11 @@ def generate_layout(field_xy: Polygon, params: LayoutParams, roads: list[dict] |
         tracks.append(Track(id=f"road-{k + 1}", kind="road", width=round(w, 1), coords=_coords(ln)))
     for k, ln in enumerate(lane_lines):
         tracks.append(Track(id=f"lane-{k + 1:03d}", kind="lane", width=p.lane_width, coords=_coords(ln)))
+
+    # every track end on another track: join stray pieces to the main network over non-crop ground
+    crop_u = unary_union([Polygon(s.polygon) for s in sections]).buffer(-0.05) if sections else Polygon()
+    links, connectivity = connect_tracks(tracks, crop_u, obst_u, lw)
+    tracks += links
 
     # waterlogging-prone spots on the tracks: the least productive (wettest) ground, else random
     lane_tracks = [t for t in tracks if t.kind in ("lane", "headland")]
@@ -523,10 +556,82 @@ def generate_layout(field_xy: Polygon, params: LayoutParams, roads: list[dict] |
     main_angle = zones[0]["angle"] if zones else base_angle
     return Layout(angle=main_angle, params=p, sections=sections, tracks=tracks, beds=beds, hazards=hazards,
                   field_area_m2=field_xy.area, crop_area_m2=crop_area, track_length_m=track_len, zones=zone_info,
-                  roads_used=len(road_lines), obstacles_excluded=len(obst),
+                  roads_used=len(road_lines), obstacles_excluded=len(obst), connectivity=connectivity,
                   baseline={"angle_deg": round(math.degrees(base_angle), 1), "bed_area_m2": round(base_area, 1),
                             "bed_runs": int(base_segs), "score": round(base_score, 1),
                             "optimised_score": round(sum(z["score"] for z in zones), 1)})
+
+
+def components(tracks: list[Track]) -> tuple[TrackNetwork, dict[tuple[float, float], int]]:
+    """The noded network of `tracks` and, for every node, the index of its connected component."""
+    net = TrackNetwork([{"coords": t.coords} for t in tracks])
+    comp: dict[tuple[float, float], int] = {}
+    for start in net.adj:
+        if start in comp:
+            continue
+        cid = len(set(comp.values()))
+        stack = [start]
+        comp[start] = cid
+        while stack:
+            u = stack.pop()
+            for v, _ in net.adj[u]:
+                if v not in comp:
+                    comp[v] = cid
+                    stack.append(v)
+    return net, comp
+
+
+def connect_tracks(tracks: list[Track], crop, obst_u, lane_width: float, max_link_m: float = 80.0,
+                   rounds: int = 12) -> tuple[list[Track], dict]:
+    """Join every component that holds farm tracks (anything but a detected road) to the main
+    component with the shortest straight link that crosses neither crop nor an obstacle.
+    Returns (link tracks, summary)."""
+    links: list[Track] = []
+    before = None
+    unlinked: list[str] = []
+    for _ in range(rounds):
+        net, comp = components(tracks + links)
+        n_comp = len(set(comp.values()))
+        if before is None:
+            before = n_comp
+        by_comp: dict[int, list[Track]] = {}
+        for t in tracks + links:
+            c = comp.get(_key(*t.coords[0]))
+            if c is not None:
+                by_comp.setdefault(c, []).append(t)
+        if not by_comp:
+            break
+        main = max(by_comp, key=lambda c: (any(t.kind == "headland" for t in by_comp[c]), sum(1 for n in comp if comp[n] == c)))
+        stray = [c for c, ts in by_comp.items() if c != main and any(t.kind != "road" for t in ts)]
+        if not stray:
+            unlinked = []
+            break
+        main_net = TrackNetwork([{"coords": t.coords} for t in by_comp[main]])
+        added = 0
+        unlinked = []
+        for c in stray:
+            best = None
+            for n in (n for n in comp if comp[n] == c):
+                q, seg, d = main_net.snap(*n)
+                if seg is None or d > max_link_m or (best is not None and d >= best[0]):
+                    continue
+                line = LineString([n, q])
+                if not crop.is_empty and line.intersection(crop).length > 0:
+                    continue
+                if obst_u is not None and line.intersection(obst_u).length > 0:
+                    continue
+                best = (d, n, q)
+            if best is None:
+                unlinked.append(", ".join(sorted({t.kind for t in by_comp[c]})))
+                continue
+            _, n, q = best
+            links.append(Track(id=f"link-{len(links) + 1}", kind="alley", width=lane_width, coords=[[n[0], n[1]], [q[0], q[1]]]))
+            added += 1
+        if not added:
+            break
+    _, comp = components(tracks + links)
+    return links, {"components_before": before or 0, "components": len(set(comp.values())), "links": len(links),
+                   "unlinked": unlinked}
 
 
 def is_on_crop(sections: list[Section], x: float, y: float) -> bool:
@@ -535,4 +640,4 @@ def is_on_crop(sections: list[Section], x: float, y: float) -> bool:
 
 
 __all__ = ["Layout", "LayoutParams", "Potential", "Section", "Track", "generate_layout", "is_on_crop", "score_zone",
-           "best_orientation", "optimise_zones"]
+           "best_orientation", "optimise_zones", "components", "connect_tracks"]
