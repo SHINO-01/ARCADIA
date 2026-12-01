@@ -67,13 +67,10 @@ const helios = fleet.find((r) => r.type === 'scout_uav')?.id ?? 'uav-1'
 const atlas = fleet.find((r) => r.type === 'logistics_agv')?.id ?? 'agv-1'
 
 try {
-  if (want('01-site-setup')) await record('01-site-setup', async () => {
-    await view('1', 2000)
-    await clickText('Field boundary', 'button'); await sleep(2500)
-    await clickText('Site analysis', 'button'); await sleep(3500)
-    await clickText('Adaptive layout', 'button'); await sleep(3500)
-    await clickText('Crop', 'button'); await sleep(3500)
-  })
+  if (want('01-site-setup')) {  // the wizard locks its steps once the farm is live: a still of the finished setup
+    await view('1', 2500)
+    await page.screenshot({ path: `${OUT}setup-wizard.png` })
+  }
   if (want('02-operations-map')) await record('02-operations-map', async () => {
     await view('3', 3000)
     await drag(900, 400, 760, 330, 3000)
@@ -108,17 +105,22 @@ try {
   })
   await api('POST', '/world/simulation/reset').catch(() => {})
   await api('POST', '/world/mode', { mode: 'realtime' })
-  if (want('07-chaos-recovery')) await record('07-chaos-recovery', async () => {
-    await view('3', 2000)
-    await api('POST', '/chaos/inject', { robot_id: gaia, kind: 'motor_jam' }); await sleep(5000)
-    const incs = await api('GET', '/incidents')
-    const inc = incs.find((i) => i.robot_id === gaia && i.state !== 'resolved')
-    if (inc) await api('POST', `/incidents/${inc.id}/recover`)
-    await sleep(4000)
-    await view('4', 6000)
-    await clickText(atlas, 'button'); await sleep(300)
-    await page.keyboard.press('f'); await sleep(70000)
-  }, { speed: 4 })
+  if (want('07-chaos-recovery')) {
+    // send Gaia out into the field first, so the tow has somewhere to go
+    const w = await api('GET', '/world/active')
+    const mid = w.sections[Math.floor(w.sections.length / 2)]
+    await api('POST', `/fleet/${gaia}/route`, { waypoints: [{ lat: mid.lat, lng: mid.lng }], loop: false, kind: 'goto', note: 'media' })
+    await view('3', 1000); await sleep(45000)
+    await record('07-chaos-recovery', async () => {
+      await sleep(1500)
+      await api('POST', '/chaos/inject', { robot_id: gaia, kind: 'motor_jam' }); await sleep(5000)
+      await clickText('Dispatch tow', 'button'); await sleep(4000)
+      await view('4', 6000)
+      await clickText(atlas, 'button'); await sleep(300)
+      await page.keyboard.press('f'); await sleep(80000)
+    }, { speed: 4 })
+    await api('POST', `/fleet/${gaia}/resume-auto`).catch(() => {})
+  }
   if (want('08-alerts-analytics')) await record('08-alerts-analytics', async () => {
     await view('5', 4500)
     await view('6', 5500)
