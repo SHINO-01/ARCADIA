@@ -1,11 +1,11 @@
 /** Farm setup wizard: boundary -> site analysis -> adaptive layout -> crop -> go live. */
 import { useEffect, useState, type ReactNode } from 'react'
 import { clsx } from 'clsx'
-import { Check, ChevronDown, CloudSun, Eye, Layers, Loader2, MapPinned, Pencil, Play, RefreshCw, ScanSearch, Sprout, Trash2, Wand2 } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, CloudSun, Eye, Layers, Loader2, MapPinned, Pencil, Play, RefreshCw, ScanSearch, ShieldCheck, Sprout, Trash2, Wand2, X } from 'lucide-react'
 import { length as tLength, lineString as tLineString } from '@turf/turf'
 import { api } from '../lib/api'
 import { fmt } from '../lib/format'
-import { CROP_COLORS, type Farm, type PlanParams } from '../lib/types'
+import { CROP_COLORS, type Farm, type PlanParams, type Validation } from '../lib/types'
 import { MONTHS, fmtDate, worldApi, type Analysis, type CropOption } from '../lib/world'
 import { useUI } from '../store/ui'
 import { useWorld } from '../store/world'
@@ -121,7 +121,8 @@ export function FarmSetup({ drawn, onStartDraw, onClearDraw }: { drawn: Drawn; o
             </div>
           ) : (
             <div className="space-y-2">
-              <p className="text-xs text-fg-2">Spawns the farm in Webots and starts the world model at the crop's next sowing window.</p>
+              <Preflight key={`${farm.id}:${farm.plan?.layout?.sections ?? 0}`} farmId={farm.id} />
+              <p className="text-xs text-fg-2">Spawns the farm in the simulator and starts the world model at the crop's next sowing window.</p>
               <button className="btn btn-solid w-full" disabled={!!busy} onClick={() => run('activate', async () => { const f = await api.activate(farm.id); notify('Digital twin live: fleet provisioned', 'ok'); setView('world'); return f })}>
                 {busy === 'activate' ? <Loader2 size={13} className="animate-spin" /> : <Play size={13} />}Activate farm</button>
             </div>
@@ -284,6 +285,38 @@ function CropStep({ farm, run }: { farm: Farm; run: (label: string, fn: () => Pr
         <button className="btn btn-primary flex-1" disabled={!pick} onClick={() => run('crop', async () => { await worldApi.setCrop(farm.id, { crop: pick!, rotation_crop: rotation || null }); notify(`Crop set: ${pick}${rotation ? ` + ${rotation}` : ''}`, 'ok'); return api.farm(farm.id) })}><Sprout size={13} />Use {opts?.find((o) => o.crop === pick)?.name ?? 'crop'}</button>
         <button className="btn" title="Re-simulate" aria-label="Re-simulate crop options" disabled={refreshing} onClick={reload}><RefreshCw size={13} className={refreshing ? 'animate-spin' : ''} /></button>
       </div>
+    </div>
+  )
+}
+
+
+/** Pre-flight scene quality score (0-100): the layout checks a farm must pass before it goes live. */
+function Preflight({ farmId }: { farmId: string }) {
+  const [v, setV] = useState<Validation | null>(null)
+  const [err, setErr] = useState('')
+  const [open, setOpen] = useState(false)
+  useEffect(() => { let alive = true; api.validate(farmId).then((r) => { if (alive) setV(r) }).catch((e) => { if (alive) setErr((e as Error).message) }); return () => { alive = false } }, [farmId])
+  if (err) return <p className="text-xs text-alert">Pre-flight check failed: {err}</p>
+  if (!v) return <p className="flex items-center gap-1.5 text-xs text-fg-3"><Loader2 size={12} className="animate-spin" />Checking the layout…</p>
+  const tone = v.passed ? 'text-leaf' : v.score >= 60 ? 'text-sun' : 'text-alert'
+  return (
+    <div className="rounded-lg border border-line bg-panel-2/50 p-2.5">
+      <button className="flex w-full items-center gap-2 text-left" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
+        {v.passed ? <ShieldCheck size={14} className="text-leaf" /> : <AlertTriangle size={14} className={tone} />}
+        <span className="text-xs font-medium">Pre-flight check</span>
+        <span className={`num ml-auto text-sm font-semibold ${tone}`}>{v.score}<span className="text-[10px] text-fg-3">/100</span></span>
+        <ChevronDown size={12} className={`text-fg-3 transition-transform ${open ? 'rotate-180' : ''}`} />
+      </button>
+      {!v.passed && <p className="mt-1 text-[11px] text-fg-3">Below {v.pass_score}: the farm can still go live, but the failed checks below will show up as unreachable beds or robots on the crop. Re-plan the layout first.</p>}
+      {open && (
+        <ul className="mt-2 space-y-1">
+          {v.checks.map((c) => (
+            <li key={c.id} className="flex items-start gap-2 text-[11px]">
+              {c.ok ? <Check size={12} className="mt-0.5 shrink-0 text-leaf" /> : <X size={12} className="mt-0.5 shrink-0 text-alert" />}
+              <span className="flex-1"><span className="text-fg">{c.label}</span><span className="block text-fg-3">{c.detail}</span></span>
+              <span className="num shrink-0 text-fg-3">{c.earned}/{c.weight}</span>
+            </li>))}
+        </ul>)}
     </div>
   )
 }

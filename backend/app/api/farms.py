@@ -222,6 +222,18 @@ def _td(**kw):
     return timedelta(**kw)
 
 
+@router.get("/{farm_id}/validate")
+async def validate_farm(farm_id: str, s: AsyncSession = Depends(get_session)):
+    """Pre-flight scene quality score (0-100) of the planned farm, with the checks behind it."""
+    from app.services.validate import validate_world
+    farm = await s.get(Farm, farm_id)
+    if farm is None:
+        raise HTTPException(404, "farm not found")
+    if not farm.world_config:
+        raise HTTPException(409, "plan the farm first")
+    return validate_world(farm.world_config)
+
+
 @router.get("/{farm_id}/layout")
 async def get_layout(farm_id: str, s: AsyncSession = Depends(get_session)):
     """Physical field layout as GeoJSON: bed sections (polygons, live state), tracks (buffered to

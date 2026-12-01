@@ -110,6 +110,8 @@ export interface FeedEvent { id: number; t: number; kind: string; robot_id?: str
 export const ROBOT_LABEL: Record<string, string> = {
   scout_uav: 'Scout UAV', seeder_ugv: 'Seeder UGV', cropcare_ugv: 'Crop Care UGV', harvester_ugv: 'Harvester UGV', logistics_agv: 'Logistics AGV',
 }
+export interface Validation { score: number; passed: boolean; pass_score: number; checks: { id: string; label: string; weight: number; earned: number; ok: boolean; detail: string }[] }
+
 export const ROBOT_COLOR: Record<string, string> = {
   scout_uav: '#5cc8ff', seeder_ugv: '#f5c451', cropcare_ugv: '#7ce38b', harvester_ugv: '#ff9f6b', logistics_agv: '#c7a4ff',
 }

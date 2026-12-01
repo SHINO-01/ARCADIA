@@ -1,4 +1,4 @@
-import type { ChaosConfig, ChaosPreset, Farm, Incident, Infrastructure, Mission, PlanParams, Robot, SystemStatus } from './types'
+import type { ChaosConfig, ChaosPreset, Farm, Incident, Infrastructure, Mission, PlanParams, Robot, SystemStatus, Validation } from './types'
 
 const BASE = '/api'
 
@@ -27,6 +27,7 @@ export const api = {
   plan: (id: string, body: Partial<PlanParams>) => post<Farm>(`/farms/${id}/plan`, body),
   resetAll: () => req<void>('/farms', { method: 'DELETE' }),
   activate: (id: string) => post<Farm>(`/farms/${id}/activate`),
+  validate: (id: string) => req<Validation>(`/farms/${id}/validate`),
   farmStats: (id: string) => req<{ states: Record<string, number>; weeds: number; surveyed: number; avg_moisture: number }>(`/farms/${id}/stats`),
   world: (id: string) => req<unknown>(`/farms/${id}/world`),
 

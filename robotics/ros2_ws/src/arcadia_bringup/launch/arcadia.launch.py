@@ -19,7 +19,7 @@ from launch.event_handlers import OnProcessExit
 from launch.substitutions import LaunchConfiguration
 from launch_ros.actions import Node
 
-ROBOTS = ["uav-1", "ugv-1", "agv-1"]
+ROBOTS = ["uav-1", "ugv-1", "ugv-2", "ugv-3", "agv-1"]  # Helios, Gaia, Aegis, Ceres, Atlas
 
 # Everything runs on this laptop: keep DDS discovery on loopback so Wi-Fi changes/sleep never
 # break the graph (multicast writes to a vanished interface spam CycloneDDS errors otherwise).

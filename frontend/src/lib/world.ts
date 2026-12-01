@@ -54,7 +54,7 @@ export interface WorldConfig {
   schema: number
   farm: { id: string; name: string; revision?: number }
   terrain: { min_x: number; max_x: number; min_y: number; max_y: number; width: number; height: number }
-  sections: { id: string; crop: string; x: number; y: number; length: number; width: number; angle: number; polygon: number[][] }[]
+  sections: { id: string; crop: string; x: number; y: number; length: number; width: number; angle: number }[]
   tracks: { id: string; kind: string; width: number; coords: number[][] }[]
   hazards: { id: string; x: number; y: number; r: number }[]
   infrastructure: { id: string; kind: string; x: number; y: number }[]

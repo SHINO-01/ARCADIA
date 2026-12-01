@@ -14,16 +14,18 @@ from app.services.field import CROP_HEIGHT_M, Field
 from app.services.planner import PlanReport
 from app.services.track_network import TrackNetwork
 
+# The fleet: one of each, named after what they do for the farm. `name` is the callsign the dashboard
+# shows; `role_name` the plain description.
 ROBOT_CATALOG = {
-    "scout_uav": {"name": "Scout UAV", "role": "aerial_survey", "max_speed": 6.0, "battery_wh": 900,
+    "scout_uav": {"name": "Helios", "role_name": "Scout UAV", "role": "aerial_survey", "max_speed": 6.0, "battery_wh": 900,
                   "cruise_alt": 6.0, "sensor_radius_m": 9.0, "mass_kg": 2.4, "solar_skin_w": 12},
-    "seeder_ugv": {"name": "Seeder UGV", "role": "seeding", "max_speed": 1.4, "battery_wh": 2400,
+    "seeder_ugv": {"name": "Gaia", "role_name": "Seeder UGV", "role": "seeding", "max_speed": 1.4, "battery_wh": 2400,
                    "cruise_alt": 0.0, "sensor_radius_m": 2.0, "mass_kg": 180, "solar_skin_w": 0},
-    "cropcare_ugv": {"name": "Crop Care UGV", "role": "weeding", "max_speed": 1.8, "battery_wh": 1200,
+    "cropcare_ugv": {"name": "Aegis", "role_name": "Crop Care UGV", "role": "weeding", "max_speed": 1.8, "battery_wh": 1200,
                      "cruise_alt": 0.0, "sensor_radius_m": 1.5, "mass_kg": 95, "solar_skin_w": 40},
-    "harvester_ugv": {"name": "Harvester UGV", "role": "harvesting", "max_speed": 1.0, "battery_wh": 3200,
+    "harvester_ugv": {"name": "Ceres", "role_name": "Harvester UGV", "role": "harvesting", "max_speed": 1.0, "battery_wh": 3200,
                       "cruise_alt": 0.0, "sensor_radius_m": 1.2, "mass_kg": 260, "solar_skin_w": 0},
-    "logistics_agv": {"name": "Logistics AGV", "role": "transport_tow", "max_speed": 1.6, "battery_wh": 6000,
+    "logistics_agv": {"name": "Atlas", "role_name": "Logistics AGV", "role": "transport_tow", "max_speed": 1.6, "battery_wh": 6000,
                       "cruise_alt": 0.0, "sensor_radius_m": 2.5, "mass_kg": 420, "solar_skin_w": 0},
 }
 
@@ -32,18 +34,16 @@ ROBOT_PREFIX = {"scout_uav": "uav", "seeder_ugv": "ugv", "cropcare_ugv": "ugv", 
 
 
 def default_roster() -> list[dict]:
+    """The whole fleet, one of each type. Only the types in `settings.robot_roster` boot powered on
+    (the active-robot cap of the host); the others wait powered down at the yard - Atlas until a
+    tow is dispatched, Aegis and Ceres until an operator switches them on."""
     roster = []
     counters: dict[str, int] = {}
-    for t in settings.robot_roster:
-        if t not in ROBOT_CATALOG:
-            continue
+    active_types = [t for t in settings.robot_roster if t in ROBOT_CATALOG][: settings.max_active_robots]
+    for t in ("scout_uav", "seeder_ugv", "cropcare_ugv", "harvester_ugv", "logistics_agv"):
         p = ROBOT_PREFIX[t]
         counters[p] = counters.get(p, 0) + 1
-        roster.append({"id": f"{p}-{counters[p]}", "type": t, "active": True})
-    # The Logistics AGV is always part of the fleet but stays powered-down in storage until a
-    # tow is dispatched, so the active count on the IdeaPad never exceeds max_active_robots.
-    if not any(r["type"] == "logistics_agv" for r in roster):
-        roster.append({"id": "agv-1", "type": "logistics_agv", "active": False})
+        roster.append({"id": f"{p}-{counters[p]}", "type": t, "active": t in active_types})
     return roster
 
 
@@ -81,7 +81,7 @@ def build_world_config(farm_id: str, farm_name: str, fld: Field, plan: PlanRepor
         # park on the yard pad, spaced so units never overlap
         ang = i * (2 * math.pi / 5)
         robots.append({
-            "id": r["id"], "type": r["type"], "name": f"{cat['name']} {r['id'].split('-')[1]}",
+            "id": r["id"], "type": r["type"], "name": cat["name"],
             "active": r["active"], "home": base.slug, "repair": plan.repair[0].slug if plan.repair else None,
             "x": round(base.x + 2.2 * math.cos(ang), 3), "y": round(base.y + 2.2 * math.sin(ang), 3),
             "z": 0.3 if r["type"] == "scout_uav" else 0.0, "spec": cat,
