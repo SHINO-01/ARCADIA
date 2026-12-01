@@ -1,0 +1,243 @@
+/** The 3D twin: the live farm rendered in the browser from the world config, the world model's
+ * field state and the robots' telemetry (no video stream). Cameras: overview, top, follow, robot POV.
+ * One WebGL context, created on mount and disposed on unmount; the loop pauses while hidden. */
+import { useEffect, useRef, useState } from 'react'
+import * as THREE from 'three'
+import { clsx } from 'clsx'
+import { Box, Camera, Crosshair, Eye, Video } from 'lucide-react'
+import { api } from '../lib/api'
+import { ROBOT_COLOR } from '../lib/types'
+import { worldApi } from '../lib/world'
+import { fieldDirty, fieldVisuals, liveRegistry, useLive } from '../store/live'
+import { useUI } from '../store/ui'
+import { useWorld } from '../store/world'
+import { Segmented } from '../components/ui'
+import { WebotsView } from '../components/WebotsView'
+import { CAM_MODES, CameraRig, type CamMode } from './cameras'
+import { buildFarm, disposeObject, type FarmScene } from './farm'
+import { Origin, lerpAngle } from './geo'
+import { animateRobot, createRobot, type RobotBody } from './robots'
+import { applySun, makeSky, sunPosition } from './sun'
+import { buildTerrain, heightSampler } from './terrain'
+
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1)
+
+interface Engine { rig: CameraRig; bodies: Map<string, RobotBody>; farm: FarmScene; terrain: THREE.Mesh; scene: THREE.Scene; origin: Origin; groundAt: (x: number, y: number) => number }
+
+export function Twin3D() {
+  const farm = useUI((s) => s.farm)
+  const selectedRobot = useUI((s) => s.selectedRobot)
+  const select = useUI((s) => s.select)
+  const notify = useUI((s) => s.notify)
+  const fleet = useLive((s) => s.fleet)
+  const bridge = useLive((s) => s.bridge)
+  const [mode, setMode] = useState<CamMode>('overview')
+  const [physics, setPhysics] = useState(false)
+  const [loaded, setLoaded] = useState<string | null>(null)   // farm id whose scene is built
+  const [error, setError] = useState('')
+  const [stats, setStats] = useState({ fps: 0, tris: 0 })
+  const mount = useRef<HTMLDivElement>(null)
+  const engine = useRef<Engine | null>(null)
+  const modeRef = useRef<CamMode>('overview')
+  const trackedRef = useRef<string | null>(null)
+  const beaconRef = useRef<THREE.Mesh | null>(null)
+
+  const active = Object.values(fleet).filter((r) => r.active).sort((a, b) => a.id.localeCompare(b.id))
+  const tracked = selectedRobot && fleet[selectedRobot]?.active ? selectedRobot : (active[0]?.id ?? null)
+  const live = !!farm && farm.status === 'active'
+  const status = !live ? 'idle' : error ? 'error' : loaded === farm.id ? 'ready' : 'loading'
+  useEffect(() => { trackedRef.current = tracked; modeRef.current = mode })
+
+  // keyboard: camera modes (ignored while typing)
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement)?.tagName === 'INPUT' || e.metaKey || e.ctrlKey) return
+      const m = CAM_MODES.find((c) => c.key.toLowerCase() === e.key.toLowerCase())
+      if (m) { setMode(m.value); engine.current?.rig.setMode(m.value) }
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [])
+
+  useEffect(() => {
+    const el = mount.current
+    if (!el || physics || !farm || farm.status !== 'active') return
+    let cancelled = false
+    let raf = 0
+    const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25))  // integrated graphics
+    renderer.setSize(el.clientWidth, el.clientHeight)
+    renderer.outputColorSpace = THREE.SRGBColorSpace
+    el.appendChild(renderer.domElement)
+    const scene = new THREE.Scene()
+    const sky = makeSky(scene)
+    const rig = new CameraRig(renderer.domElement, el.clientWidth / Math.max(1, el.clientHeight))
+    const bodies = new Map<string, RobotBody>()
+    const raycaster = new THREE.Raycaster()
+    const pointer = new THREE.Vector2()
+    let down: { x: number; y: number } | null = null
+
+    const init = async () => {
+      const [world, grid, visuals] = await Promise.all([
+        worldApi.active(), worldApi.terrain().catch(() => null), worldApi.fieldState().catch(() => ({}) as Record<string, number[]>),
+      ])
+      if (cancelled) return
+      const origin = new Origin(farm.centroid_lat, farm.centroid_lng)
+      const groundAt = heightSampler(grid)
+      const terrain = await buildTerrain(world.terrain, grid, origin)
+      if (cancelled) { disposeObject(terrain); return }
+      scene.add(terrain)
+      const fs = buildFarm(world, groundAt)
+      scene.add(fs.group)
+      for (const [id, v] of Object.entries(visuals)) fs.setSection(id, v)
+      for (const [id, v] of fieldVisuals) fs.setSection(id, v)
+      fieldDirty.clear()
+      for (const r of world.robots) {
+        const body = createRobot(r.type)
+        body.group.position.set(r.x, r.y, groundAt(r.x, r.y) + (r.type === 'scout_uav' ? r.z : 0))
+        body.group.userData.robotId = r.id
+        bodies.set(r.id, body)
+        scene.add(body.group)
+      }
+      const centre = new THREE.Vector3((world.terrain.min_x + world.terrain.max_x) / 2, (world.terrain.min_y + world.terrain.max_y) / 2, 0)
+      const span = Math.max(world.terrain.max_x - world.terrain.min_x, world.terrain.max_y - world.terrain.min_y)
+      scene.fog = new THREE.Fog(0x9ec9ee, span * 2, span * 6)
+      rig.setFarm(centre, span)
+      rig.setMode(modeRef.current)
+      engine.current = { rig, bodies, farm: fs, terrain, scene, origin, groundAt }
+      setError('')
+      setLoaded(farm.id)
+      loop(performance.now())
+    }
+
+    let last = performance.now(), frames = 0, lastFps = last, lastSun = 0
+    const loop = (now: number) => {
+      if (cancelled) return
+      raf = requestAnimationFrame(loop)
+      if (document.hidden) return
+      const dt = Math.min(0.1, (now - last) / 1000); last = now
+      const e = engine.current!
+      // robots: interpolate between the last two telemetry samples (same as the 2D map)
+      for (const r of liveRegistry.values()) {
+        let body = e.bodies.get(r.id)
+        if (!body) { body = createRobot(r.type); body.group.userData.robotId = r.id; e.bodies.set(r.id, body); e.scene.add(body.group) }
+        const k = Math.min(1, Math.max(0, (now - r.tPrev) / Math.max(1, r.tNext - r.tPrev)))
+        const x = r.prevX + (r.x - r.prevX) * k, y = r.prevY + (r.y - r.prevY) * k
+        const heading = lerpAngle(r.prevHeading, r.heading, k)
+        const airborne = r.type === 'scout_uav'
+        body.group.position.set(x, y, e.groundAt(x, y) + (airborne ? r.z : 0))
+        body.group.rotation.z = heading
+        animateRobot(body, dt, r.speed, airborne && r.z > 0.5, r.status, now, r.id === trackedRef.current)
+      }
+      if (fieldDirty.size) { for (const id of fieldDirty) { const v = fieldVisuals.get(id); if (v) e.farm.setSection(id, v) } fieldDirty.clear() }
+      e.farm.group.traverse((o) => { if (o.userData.spin) o.rotation.y += dt * 1.2 })
+      if (beaconRef.current) { const b = beaconRef.current; const age = (now - b.userData.t0) / 1000; b.position.z = b.userData.z + 1.2 + 0.3 * Math.sin(now / 150); if (age > 4) { e.scene.remove(b); disposeObject(b); beaconRef.current = null } }
+      if (now - lastSun > 5000) {
+        lastSun = now
+        const clock = useWorld.getState().clock, wx = useWorld.getState().weather
+        const { el: sunEl, az } = clock ? sunPosition(farm.centroid_lat, clock.doy, clock.hour) : { el: 0.9, az: 3.6 }
+        applySun(sky, e.scene, sunEl, az, wx?.cloud ?? 0.2, e.rig.controls.target)
+      }
+      const t = trackedRef.current ? liveRegistry.get(trackedRef.current) : null
+      const tb = trackedRef.current ? e.bodies.get(trackedRef.current) : null
+      const pose = t && tb ? { x: tb.group.position.x, y: tb.group.position.y, z: tb.group.position.z, heading: tb.group.rotation.z } : null
+      e.rig.update(dt, pose, tb?.camera ?? null)
+      renderer.render(e.scene, e.rig.camera)
+      frames++
+      if (now - lastFps > 1000) { setStats({ fps: frames, tris: renderer.info.render.triangles }); frames = 0; lastFps = now }
+    }
+
+    const onResize = () => { const w = el.clientWidth, h = el.clientHeight; renderer.setSize(w, h); rig.camera.aspect = w / Math.max(1, h); rig.camera.updateProjectionMatrix() }
+    const ro = new ResizeObserver(onResize); ro.observe(el)
+    const onDown = (ev: PointerEvent) => { down = { x: ev.clientX, y: ev.clientY } }
+    const onUp = (ev: PointerEvent) => {
+      const e = engine.current
+      if (!down || !e || Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 5 || ev.button !== 0) { down = null; return }
+      down = null
+      const rect = renderer.domElement.getBoundingClientRect()
+      pointer.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1)
+      raycaster.setFromCamera(pointer, e.rig.camera)
+      const hitRobot = raycaster.intersectObjects([...e.bodies.values()].map((b) => b.group), true)[0]
+      if (hitRobot) {
+        let o: THREE.Object3D | null = hitRobot.object
+        while (o && !o.userData.robotId) o = o.parent
+        if (o?.userData.robotId) { select([o.userData.robotId], o.userData.robotId); return }
+      }
+      const hit = raycaster.intersectObjects([e.farm.beds, e.terrain], false)[0]
+      if (!hit || !trackedRef.current) return
+      const id = trackedRef.current
+      const [lat, lng] = e.origin.toLatLng(hit.point.x, hit.point.y)
+      const beacon = new THREE.Mesh(new THREE.ConeGeometry(0.6, 1.6, 8), new THREE.MeshBasicMaterial({ color: ROBOT_COLOR[fleet[id]?.type ?? ''] ?? '#7ce38b' }))
+      beacon.rotation.x = Math.PI / 2; beacon.position.set(hit.point.x, hit.point.y, hit.point.z + 1.2); beacon.userData = { t0: performance.now(), z: hit.point.z }
+      if (beaconRef.current) { e.scene.remove(beaconRef.current); disposeObject(beaconRef.current) }
+      beaconRef.current = beacon; e.scene.add(beacon)
+      api.route(id, { waypoints: [{ lat, lng }], loop: false, kind: 'goto', note: '3D twin click' })
+        .then((m) => notify(`${id} → ${m.waypoints?.length ?? 1} on-track waypoint${(m.waypoints?.length ?? 1) === 1 ? '' : 's'}`, 'ok'))
+        .catch((err) => notify((err as Error).message, 'err'))
+    }
+    renderer.domElement.addEventListener('pointerdown', onDown)
+    renderer.domElement.addEventListener('pointerup', onUp)
+    init().catch((err) => { if (!cancelled) setError((err as Error).message) })
+
+    return () => {
+      cancelled = true
+      cancelAnimationFrame(raf)
+      ro.disconnect()
+      renderer.domElement.removeEventListener('pointerdown', onDown)
+      renderer.domElement.removeEventListener('pointerup', onUp)
+      const e = engine.current
+      if (e) { disposeObject(e.scene); e.rig.dispose() }
+      engine.current = null
+      beaconRef.current = null
+      renderer.dispose()
+      renderer.forceContextLoss()
+      el.removeChild(renderer.domElement)
+    }
+  }, [farm?.id, farm?.status, physics])  // eslint-disable-line react-hooks/exhaustive-deps
+
+  const pick = (id: string) => select([id], id)
+  const trackedRobot = tracked ? fleet[tracked] : null
+  const rosLive = !!bridge?.ros_connected
+
+  if (physics) return (
+    <div className="relative h-full w-full">
+      <WebotsView />
+      <button className="btn absolute bottom-3 right-3 z-20" onClick={() => setPhysics(false)}><Box size={12} />Back to the 3D twin</button>
+    </div>
+  )
+  return (
+    <div className="relative h-full w-full overflow-hidden rounded-lg border border-line bg-black">
+      <div ref={mount} className="h-full w-full" />
+      {status !== 'ready' && (
+        <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-bg/80 text-center text-xs text-fg-3">
+          {status === 'loading' && <><span className="h-5 w-5 animate-spin rounded-full border-2 border-leaf border-t-transparent" />Building the farm from the world model and satellite imagery…</>}
+          {status === 'idle' && <><Box size={22} /><span className="text-sm text-fg-2">No live farm</span>Activate a farm in the Farm view; the 3D twin builds itself from its layout.</>}
+          {status === 'error' && <><span className="text-sm text-alert">The 3D twin could not load</span>{error}</>}
+        </div>)}
+      <div className="pointer-events-none absolute left-2 top-2 flex items-center gap-1.5 rounded bg-bg/80 px-2 py-1 text-[10px] text-fg-2">
+        <Box size={11} className="text-sky" />3D twin · {CAM_MODES.find((c) => c.value === mode)?.label}{(mode === 'follow' || mode === 'pov') && tracked ? ` · ${tracked}` : ''}
+      </div>
+      <div className="absolute right-2 top-2 flex items-center gap-1 rounded-md border border-line bg-bg/85 p-1 text-[10px]">
+        <Camera size={11} className="ml-1 text-fg-3" />
+        <Segmented<CamMode> size="xs" value={mode} onChange={(m) => { setMode(m); engine.current?.rig.setMode(m) }}
+          options={CAM_MODES.map((c) => ({ value: c.value, label: c.label, title: `${c.label} camera (${c.key})` }))} />
+        <span className="mx-1 h-4 w-px bg-line" />
+        <Eye size={11} className="text-fg-3" />
+        {active.map((r) => <button key={r.id} className={clsx('rounded px-1.5 py-0.5', tracked === r.id ? 'bg-leaf-2/20 text-leaf' : 'text-fg-2 hover:bg-line')} onClick={() => pick(r.id)}>{r.id}</button>)}
+        {rosLive && <><span className="mx-1 h-4 w-px bg-line" /><button className="rounded px-1.5 py-0.5 text-fg-2 hover:bg-line" title="Webots' own camera (video stream)" onClick={() => setPhysics(true)}><Video size={11} className="mr-1 inline" />physics camera</button></>}
+      </div>
+      {trackedRobot && status === 'ready' && (
+        <div className="absolute bottom-2 left-2 flex items-center gap-3 rounded-md border border-line bg-bg/85 px-3 py-1.5 text-[11px]">
+          <span className="h-2 w-2 rounded-full" style={{ background: ROBOT_COLOR[trackedRobot.type] ?? '#fff' }} />
+          <span className="font-semibold">{trackedRobot.name}</span><span className="text-fg-3">{trackedRobot.status}</span>
+          <span className="mono text-fg-2">{(liveRegistry.get(trackedRobot.id)?.speed ?? 0).toFixed(1)} m/s</span>
+          <span className="mono text-fg-2">{Math.round(trackedRobot.battery_pct)}%</span>
+          {trackedRobot.current_mission_id && <span className="mono text-fg-3">mission</span>}
+          <span className="flex items-center gap-1 text-fg-3"><Crosshair size={11} />click the ground to send it there</span>
+        </div>)}
+      <div className="pointer-events-none absolute bottom-2 right-2 rounded bg-bg/70 px-2 py-0.5 text-[10px] text-fg-3">
+        <span className="mono">{stats.fps} fps · {(stats.tris / 1000).toFixed(0)}k tris</span> · Imagery © Esri, Maxar, Earthstar Geographics
+      </div>
+    </div>
+  )
+}

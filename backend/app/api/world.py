@@ -197,6 +197,23 @@ def _colour(v: np.ndarray, ramp: list) -> np.ndarray:
     return out.astype(np.uint8)
 
 
+@router.get("/field_state")
+async def field_state():
+    """Every section's rendered state [height m, r, g, b, weeds]: what the simulators and the 3D twin draw."""
+    return world.field_visuals() if world.ready else {}
+
+
+@router.get("/terrain")
+async def terrain():
+    """The world model's elevation grid (ENU metres, row 0 = south) for the dashboard's 3D terrain."""
+    _need_world()
+    sf = world.soil
+    ny, nx = sf.shape
+    z = sf.layer("elevation")
+    return {"origin": [round(sf.origin_xy[0], 3), round(sf.origin_xy[1], 3)], "cell": sf.cell, "nx": int(nx), "ny": int(ny),
+            "z": [round(float(v), 2) for v in z.ravel()], "mask": [int(v) for v in sf.mask.ravel()]}
+
+
 @router.get("/soil/layers")
 async def soil_layers():
     _need_world()

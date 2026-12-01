@@ -49,7 +49,7 @@ export function NavRail() {
   )
 }
 
-const TITLES: Record<View, string> = { plan: 'Farm setup', world: 'World model', ops: 'Field operations', twin: 'Physics twin', alerts: 'Alerts & risk', analytics: 'Analytics' }
+const TITLES: Record<View, string> = { plan: 'Farm setup', world: 'World model', ops: 'Field operations', twin: '3D twin', alerts: 'Alerts & risk', analytics: 'Analytics' }
 
 export function StatusBar({ fps }: { fps: number }) {
   const connected = useLive((s) => s.connected)

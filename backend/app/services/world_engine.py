@@ -642,6 +642,13 @@ class WorldEngine:
                 rgb = _lerp(rgb, (0.75, 0.7, 0.35), 0.15)
         return (round(max(0.05, h), 2), round(rgb[0], 2), round(rgb[1], 2), round(rgb[2], 2), int(weeds))
 
+    def field_visuals(self) -> dict[str, list]:
+        """Rendered state of every section (the dashboard's 3D twin draws exactly what Webots draws)."""
+        if not self.ready:
+            return {}
+        moist = np.clip(self.model.moisture()[0], 0, 1.5)
+        return {sid: list(self._visual(i, float(moist[i]))) for i, sid in enumerate(self.ids)}
+
     async def _push_field(self) -> None:
         delta = {}
         moist = np.clip(self.model.moisture()[0], 0, 1.5)  # once for the whole field
@@ -652,6 +659,7 @@ class WorldEngine:
                 self._sent[sid] = v
         if delta:
             await fleet.send_command(Command(kind="field_state", payload={"s": delta}))
+            await fleet.publish_dashboard({"t": "field_state", "s": delta})  # the browser's 3D twin
 
     async def _push_weather(self) -> None:
         d, h = self.today, self.hour()

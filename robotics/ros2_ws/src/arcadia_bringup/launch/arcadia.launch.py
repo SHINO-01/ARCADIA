@@ -95,7 +95,7 @@ def launch_setup(context, *args, **kwargs):
     ]
 
     throttle = Node(package="arcadia_sim", executable="telemetry_throttle", name="telemetry_throttle", output="screen",
-                    parameters=[{"rate_hz": 5.0, "robots": ROBOTS}])
+                    parameters=[{"rate_hz": 10.0, "robots": ROBOTS}])
     aggregator = Node(package="diagnostic_aggregator", executable="aggregator_node", name="diagnostic_aggregator", output="screen",
                       parameters=[os.path.join(sim_share, "config", "diagnostics.yaml")])
     rosbridge = Node(package="rosbridge_server", executable="rosbridge_websocket", name="rosbridge_websocket", output="screen",

@@ -210,8 +210,8 @@ export const FarmMap = forwardRef<FarmMapHandle, FarmMapProps>(function FarmMap(
     return () => { ro.disconnect(); altaraRef.current?.destroy(); map.remove(); mapRef.current = null }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
-  // resize when the view that hosts the map becomes visible again
-  useEffect(() => { if (visible && mapRef.current) setTimeout(() => mapRef.current?.resize(), 30) }, [visible])
+  // resize when the view that hosts the map becomes visible again; pause the robot canvas while hidden
+  useEffect(() => { altaraRef.current?.setActive(visible); if (visible && mapRef.current) setTimeout(() => mapRef.current?.resize(), 30) }, [visible])
   useEffect(() => { if (ready && mode !== 'draw' && boundary.current.active) resetBoundary() }, [mode, ready]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {

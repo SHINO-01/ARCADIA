@@ -11,7 +11,7 @@ import { fmtDate, worldApi } from '../lib/world'
 import { useWorld } from '../store/world'
 import { clsx } from 'clsx'
 import { Activity, Droplets, ShieldCheck, Sprout, Wheat } from 'lucide-react'
-import { WebotsView } from '../components/WebotsView'
+import { Twin3D } from '../twin/Twin3D'
 import { FarmSetup } from '../panels/FarmSetup'
 import { FleetPanel } from '../panels/FleetPanel'
 import { MissionsPanel } from '../panels/MissionsPanel'
@@ -54,20 +54,7 @@ export function OpsView() {
 
 /* ------------------------------------------------------------------ 3D twin */
 export function TwinView() {
-  const fleet = useLive((s) => s.fleet)
-  return (
-    <div className="grid h-full gap-3 p-3" style={{ gridTemplateRows: '1fr auto' }}>
-      <WebotsView />
-      <div className="grid grid-cols-3 gap-2">
-        {Object.values(fleet).sort((a, b) => a.id.localeCompare(b.id)).map((r) => (
-          <div key={r.id} className="panel flex items-center gap-3 px-3 py-2 text-xs">
-            <span className="font-semibold">{r.id}</span><span className="text-fg-3">{r.status}</span>
-            <span className="mono ml-auto text-fg-2">{Math.round(r.battery_pct)}%</span>
-            <span className="mono text-fg-3">{r.x?.toFixed(0)}, {r.y?.toFixed(0)} m</span>
-          </div>))}
-      </div>
-    </div>
-  )
+  return <div className="h-full p-3"><Twin3D /></div>
 }
 
 /* ------------------------------------------------------------------ Alerts */

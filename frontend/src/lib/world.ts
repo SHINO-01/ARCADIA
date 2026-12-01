@@ -50,6 +50,17 @@ export interface Analysis {
     roads: { lnglat: number[][]; width_m: number; length_m: number; confidence: number; inside: boolean; distance_m: number }[]
     obstacles: { kind: string; lnglat: number[][]; area_m2: number; inside: boolean }[] }
 }
+export interface WorldConfig {
+  schema: number
+  farm: { id: string; name: string; revision?: number }
+  terrain: { min_x: number; max_x: number; min_y: number; max_y: number; width: number; height: number }
+  sections: { id: string; crop: string; x: number; y: number; length: number; width: number; angle: number; polygon: number[][] }[]
+  tracks: { id: string; kind: string; width: number; coords: number[][] }[]
+  hazards: { id: string; x: number; y: number; r: number }[]
+  infrastructure: { id: string; kind: string; x: number; y: number }[]
+  robots: { id: string; type: string; name?: string; home?: string; active: boolean; x: number; y: number; z: number }[]
+}
+export interface TerrainGrid { origin: [number, number]; cell: number; nx: number; ny: number; z: number[]; mask: number[] }
 export interface SoilLayers { layers: Record<string, { unit: string; min: number; max: number }>; coordinates: number[][]; summary: Record<string, unknown> }
 
 export const SCENARIOS: { kind: string; label: string; icon: string; days: number }[] = [
@@ -76,6 +87,9 @@ export const worldApi = {
   clearScenarios: () => req<{ ok: boolean }>('/world/scenarios', { method: 'DELETE' }),
   irrigation: (body: { enabled?: boolean; mad?: number; capacity_mm?: number }) => post<WorldState['irrigation']>('/world/irrigation', body),
   soilLayers: () => req<SoilLayers>('/world/soil/layers'),
+  active: () => req<WorldConfig>('/world/active'),
+  terrain: () => req<TerrainGrid>('/world/terrain'),
+  fieldState: () => req<Record<string, number[]>>('/world/field_state'),
   truth: () => req<Record<string, number | string>[]>('/world/truth'),
   // farm setup
   analyze: (farmId: string) => post<{ started: boolean }>(`/farms/${farmId}/analyze`),

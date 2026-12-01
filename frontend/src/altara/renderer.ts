@@ -50,6 +50,15 @@ export class AltaraRenderer {
     this.canvas.remove()
   }
 
+  /** Stop drawing while the map is hidden behind another view (the 3D twin needs the GPU). */
+  setActive(active: boolean) {
+    if (active === this.active) return
+    this.active = active
+    cancelAnimationFrame(this.raf)
+    if (active) this.loop()
+  }
+  private active = true
+
   flash(lat: number, lng: number, color = '#ff4d5e') { this.flashes.push({ lat, lng, t0: performance.now(), color }) }
 
   /** Robot under a screen point (for click-to-select) */

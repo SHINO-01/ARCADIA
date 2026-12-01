@@ -11,9 +11,9 @@ export interface TrackPoint { x: number; y: number; lat: number; lng: number; t:
 export interface LiveRobot {
   id: string
   type: string
-  // interpolation targets
-  lat: number; lng: number; z: number; heading: number; speed: number
-  prevLat: number; prevLng: number; prevHeading: number
+  // interpolation targets (lat/lng for the map, ENU metres for the 3D twin)
+  lat: number; lng: number; x: number; y: number; z: number; heading: number; speed: number
+  prevLat: number; prevLng: number; prevX: number; prevY: number; prevHeading: number
   tPrev: number; tNext: number
   battery: number; status: string; latency: number
   trail: TrackPoint[]
@@ -23,21 +23,25 @@ export interface LiveRobot {
 export const liveRegistry = new Map<string, LiveRobot>()
 /** Live bed-section state pushed by the backend ('section' messages), keyed by section id. */
 export const sectionOverrides = new Map<string, Record<string, unknown>>()
+/** Rendered bed state for the 3D twin ('field_state': [height, r, g, b, weeds] per section), what Webots draws too. */
+export const fieldVisuals = new Map<string, number[]>()
+export const fieldDirty = new Set<string>()
 let cellVersion = 0
+let fieldVersion = 0
 
 function ingestTelemetry(f: TelemetryFrame) {
   if (f.lat == null || f.lng == null) return
   const now = performance.now()
   let r = liveRegistry.get(f.robot_id)
   if (!r) {
-    r = { id: f.robot_id, type: f.type ?? 'ugv', lat: f.lat, lng: f.lng, z: f.z, heading: f.heading, speed: f.speed,
-      prevLat: f.lat, prevLng: f.lng, prevHeading: f.heading, tPrev: now, tNext: now + 200, battery: f.battery_pct,
+    r = { id: f.robot_id, type: f.type ?? 'ugv', lat: f.lat, lng: f.lng, x: f.x, y: f.y, z: f.z, heading: f.heading, speed: f.speed,
+      prevLat: f.lat, prevLng: f.lng, prevX: f.x, prevY: f.y, prevHeading: f.heading, tPrev: now, tNext: now + 200, battery: f.battery_pct,
       status: f.status, latency: f.latency_ms ?? 0, trail: [] }
     liveRegistry.set(f.robot_id, r)
   } else {
-    r.prevLat = r.lat; r.prevLng = r.lng; r.prevHeading = r.heading
+    r.prevLat = r.lat; r.prevLng = r.lng; r.prevX = r.x; r.prevY = r.y; r.prevHeading = r.heading
     r.tPrev = now; r.tNext = now + Math.min(400, Math.max(120, now - (r.tPrev || now)))
-    r.lat = f.lat; r.lng = f.lng; r.z = f.z; r.heading = f.heading; r.speed = f.speed
+    r.lat = f.lat; r.lng = f.lng; r.x = f.x; r.y = f.y; r.z = f.z; r.heading = f.heading; r.speed = f.speed
     r.battery = f.battery_pct; r.status = f.status; r.latency = f.latency_ms ?? 0
     if (f.type) r.type = f.type
   }
@@ -61,6 +65,7 @@ interface LiveState {
   dispatchPaused: boolean
   chaosFlash: { robot_id: string; fault: string; t: number } | null
   cellVersion: number
+  fieldVersion: number
   telemetryRate: number
   setFleet: (robots: Robot[]) => void
   setIncidents: (i: Incident[]) => void
@@ -74,7 +79,7 @@ let rateCount = 0
 
 export const useLive = create<LiveState>((set, get) => ({
   connected: false, bridge: null, fleet: {}, docks: {}, energyHist: {}, incidents: [], pendingModal: null, missions: [], feed: [],
-  dispatchPaused: false, chaosFlash: null, cellVersion: 0, telemetryRate: 0,
+  dispatchPaused: false, chaosFlash: null, cellVersion: 0, fieldVersion: 0, telemetryRate: 0,
   setFleet: (robots) => set({ fleet: Object.fromEntries(robots.map((r) => [r.id, { ...get().fleet[r.id], ...r }])) }),
   setIncidents: (incidents) => set({ incidents }),
   setMissions: (missions) => set({ missions }),
@@ -138,6 +143,12 @@ export const useLive = create<LiveState>((set, get) => ({
             cellVersion++
             set({ cellVersion })
             useWorld.getState().apply(m)
+            break
+          }
+          case 'field_state': {
+            for (const [id, v] of Object.entries(m.s as Record<string, number[]>)) { fieldVisuals.set(id, v); fieldDirty.add(id) }
+            fieldVersion++
+            set({ fieldVersion })
             break
           }
           case 'sections_sync': { // the world switched timelines: every section's state and observation is replaced
