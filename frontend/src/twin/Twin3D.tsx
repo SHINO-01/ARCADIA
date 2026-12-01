@@ -4,7 +4,7 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { clsx } from 'clsx'
-import { Box, Camera, Crosshair, Eye, Video } from 'lucide-react'
+import { Box, Camera, Crosshair, Eye, Palette, Video } from 'lucide-react'
 import { api } from '../lib/api'
 import { ROBOT_COLOR } from '../lib/types'
 import { worldApi } from '../lib/world'
@@ -16,13 +16,15 @@ import { WebotsView } from '../components/WebotsView'
 import { CAM_MODES, CameraRig, type CamMode } from './cameras'
 import { buildFarm, disposeObject, type FarmScene } from './farm'
 import { Origin, lerpAngle } from './geo'
+import { buildLowPolyTerrain, buildObstacles, fieldRing } from './lowpoly'
 import { animateRobot, createRobot, type RobotBody } from './robots'
 import { applySun, makeSky, sunPosition } from './sun'
 import { buildTerrain, heightSampler } from './terrain'
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1)
 
-interface Engine { rig: CameraRig; bodies: Map<string, RobotBody>; farm: FarmScene; terrain: THREE.Mesh; scene: THREE.Scene; origin: Origin; groundAt: (x: number, y: number) => number }
+type Style = 'lowpoly' | 'satellite'
+interface Engine { rig: CameraRig; bodies: Map<string, RobotBody>; farm: FarmScene; terrain: THREE.Mesh; obstacles: THREE.Group | null; scene: THREE.Scene; origin: Origin; groundAt: (x: number, y: number) => number; restyle: (s: Style) => Promise<void> }
 
 export function Twin3D() {
   const farm = useUI((s) => s.farm)
@@ -32,6 +34,7 @@ export function Twin3D() {
   const fleet = useLive((s) => s.fleet)
   const bridge = useLive((s) => s.bridge)
   const [mode, setMode] = useState<CamMode>('overview')
+  const [style, setStyle] = useState<Style>('lowpoly')
   const [physics, setPhysics] = useState(false)
   const [loaded, setLoaded] = useState<string | null>(null)   // farm id whose scene is built
   const [error, setError] = useState('')
@@ -39,6 +42,7 @@ export function Twin3D() {
   const mount = useRef<HTMLDivElement>(null)
   const engine = useRef<Engine | null>(null)
   const modeRef = useRef<CamMode>('overview')
+  const styleRef = useRef<Style>('lowpoly')
   const trackedRef = useRef<string | null>(null)
   const beaconRef = useRef<THREE.Mesh | null>(null)
 
@@ -46,7 +50,7 @@ export function Twin3D() {
   const tracked = selectedRobot && fleet[selectedRobot]?.active ? selectedRobot : (active[0]?.id ?? null)
   const live = !!farm && farm.status === 'active'
   const status = !live ? 'idle' : error ? 'error' : loaded === farm.id ? 'ready' : 'loading'
-  useEffect(() => { trackedRef.current = tracked; modeRef.current = mode })
+  useEffect(() => { trackedRef.current = tracked; modeRef.current = mode; styleRef.current = style })
 
   // keyboard: camera modes (ignored while typing)
   useEffect(() => {
@@ -78,15 +82,31 @@ export function Twin3D() {
     let down: { x: number; y: number } | null = null
 
     const init = async () => {
-      const [world, grid, visuals] = await Promise.all([
+      const [world, grid, visuals, analysis] = await Promise.all([
         worldApi.active(), worldApi.terrain().catch(() => null), worldApi.fieldState().catch(() => ({}) as Record<string, number[]>),
+        worldApi.analysis(farm.id).catch(() => null),
       ])
       if (cancelled) return
       const origin = new Origin(farm.centroid_lat, farm.centroid_lng)
       const groundAt = heightSampler(grid)
-      const terrain = await buildTerrain(world.terrain, grid, origin)
+      const ring = fieldRing(farm.boundary, origin)
+      const makeTerrain = (s: Style) => s === 'satellite' ? buildTerrain(world.terrain, grid, origin) : Promise.resolve(buildLowPolyTerrain(world.terrain, grid, ring))
+      const makeObstacles = () => (analysis?.imagery?.obstacles?.length ? buildObstacles(analysis.imagery.obstacles, origin, groundAt) : null)
+      const terrain = await makeTerrain(styleRef.current)
       if (cancelled) { disposeObject(terrain); return }
       scene.add(terrain)
+      const obstacles = styleRef.current === 'lowpoly' ? makeObstacles() : null
+      if (obstacles) scene.add(obstacles)
+      const restyle = async (s: Style) => {
+        const e = engine.current
+        if (!e) return
+        const next = await makeTerrain(s)
+        const e2 = engine.current
+        if (!e2 || cancelled) { disposeObject(next); return }
+        e2.scene.remove(e2.terrain); disposeObject(e2.terrain); e2.terrain = next; e2.scene.add(next)
+        if (e2.obstacles) { e2.scene.remove(e2.obstacles); disposeObject(e2.obstacles); e2.obstacles = null }
+        if (s === 'lowpoly') { e2.obstacles = makeObstacles(); if (e2.obstacles) e2.scene.add(e2.obstacles) }
+      }
       const fs = buildFarm(world, groundAt)
       scene.add(fs.group)
       for (const [id, v] of Object.entries(visuals)) fs.setSection(id, v)
@@ -104,7 +124,7 @@ export function Twin3D() {
       scene.fog = new THREE.Fog(0x9ec9ee, span * 2, span * 6)
       rig.setFarm(centre, span)
       rig.setMode(modeRef.current)
-      engine.current = { rig, bodies, farm: fs, terrain, scene, origin, groundAt }
+      engine.current = { rig, bodies, farm: fs, terrain, obstacles, scene, origin, groundAt, restyle }
       setError('')
       setLoaded(farm.id)
       loop(performance.now())
@@ -218,7 +238,11 @@ export function Twin3D() {
         <Box size={11} className="text-sky" />3D twin · {CAM_MODES.find((c) => c.value === mode)?.label}{(mode === 'follow' || mode === 'pov') && tracked ? ` · ${tracked}` : ''}
       </div>
       <div className="absolute right-2 top-2 flex items-center gap-1 rounded-md border border-line bg-bg/85 p-1 text-[10px]">
-        <Camera size={11} className="ml-1 text-fg-3" />
+        <Palette size={11} className="ml-1 text-fg-3" />
+        <Segmented<Style> size="xs" value={style} onChange={(s) => { setStyle(s); styleRef.current = s; engine.current?.restyle(s) }}
+          options={[{ value: 'lowpoly', label: 'Low-poly', title: 'Flat-shaded terrain, buildings and trees from the site analysis' }, { value: 'satellite', label: 'Satellite', title: 'The satellite photo draped on the terrain' }]} />
+        <span className="mx-1 h-4 w-px bg-line" />
+        <Camera size={11} className="text-fg-3" />
         <Segmented<CamMode> size="xs" value={mode} onChange={(m) => { setMode(m); engine.current?.rig.setMode(m) }}
           options={CAM_MODES.map((c) => ({ value: c.value, label: c.label, title: `${c.label} camera (${c.key})` }))} />
         <span className="mx-1 h-4 w-px bg-line" />

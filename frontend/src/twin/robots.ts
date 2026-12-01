@@ -1,7 +1,14 @@
 /** Robot bodies for the 3D twin: stylised low-poly meshes built from primitives (swapped for GLB
  * models when assets are available), with spinning rotors/wheels and a status ring. */
 import * as THREE from 'three'
+import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { ROBOT_COLOR, STATUS_COLOR } from '../lib/types'
+
+/** Optional low-poly models: `public/models/<type>.glb` (credits in public/models/CREDITS.md). When one
+ * exists it replaces the procedural body; Z-up, metres, facing +x. Missing files are silently skipped. */
+const MODEL_URL = (type: string) => `/models/${type}.glb`
+const modelProbe = new Map<string, Promise<boolean>>()
+const loader = new GLTFLoader()
 
 export interface RobotBody {
   group: THREE.Group
@@ -55,9 +62,23 @@ export function createRobot(type: string): RobotBody {
   }
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.1, 24), new THREE.MeshBasicMaterial({ color: STATUS_COLOR.idle, transparent: true, opacity: 0.8, side: THREE.DoubleSide }))
   ring.position.z = 0.03
+  const procedural = [...group.children]
   group.add(ring)
   group.userData.type = type
-  return { group, ring, spinners, camera }
+  const body: RobotBody = { group, ring, spinners, camera }
+  loadModel(type).then((model) => {
+    if (!model) return
+    procedural.forEach((o) => { o.visible = false })
+    body.spinners.length = 0
+    group.add(model)
+  })
+  return body
+}
+
+async function loadModel(type: string): Promise<THREE.Object3D | null> {
+  if (!modelProbe.has(type)) modelProbe.set(type, fetch(MODEL_URL(type), { method: 'HEAD' }).then((r) => r.ok && (r.headers.get('content-type') ?? '').includes('model')).catch(() => false))
+  if (!(await modelProbe.get(type))) return null
+  return new Promise((resolve) => loader.load(MODEL_URL(type), (gltf) => resolve(gltf.scene), undefined, () => resolve(null)))
 }
 
 export function animateRobot(body: RobotBody, dt: number, speed: number, airborne: boolean, status: string, now: number, selected: boolean) {

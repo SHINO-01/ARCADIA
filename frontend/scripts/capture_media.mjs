@@ -1,0 +1,134 @@
+/**
+ * Records the README clips from a running ARCADIA stack with the system Chrome (GPU), then renders
+ * GIF + MP4 pairs into docs/media/. Needs a live farm, puppeteer-core (frontend devDependency) and ffmpeg.
+ *
+ *   cd frontend && ARCADIA_URL=http://localhost:8081 node scripts/capture_media.mjs [clip ...]
+ */
+import { execFileSync } from 'node:child_process'
+import { mkdirSync, rmSync } from 'node:fs'
+import { fileURLToPath } from 'node:url'
+import puppeteer from 'puppeteer-core'
+
+const BASE = process.env.ARCADIA_URL ?? 'http://localhost:8081'
+const CHROME = process.env.CHROME ?? '/opt/google/chrome/chrome'
+const OUT = fileURLToPath(new URL('../../docs/media/', import.meta.url))
+const W = 1280, H = 740
+mkdirSync(OUT, { recursive: true })
+
+const api = async (method, path, body) => {
+  const r = await fetch(`${BASE}/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${await r.text()}`)
+  return r.json()
+}
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+const browser = await puppeteer.launch({
+  executablePath: CHROME, headless: false, defaultViewport: { width: W, height: H },
+  userDataDir: `/tmp/arcadia-capture-${process.pid}`,
+  args: [`--window-size=${W},${H + 80}`, '--window-position=40,40', '--no-first-run', '--disable-infobars', '--hide-scrollbars', '--autoplay-policy=no-user-gesture-required'],
+})
+const page = (await browser.pages())[0] ?? (await browser.newPage())
+await page.setViewport({ width: W, height: H })
+await page.goto(BASE, { waitUntil: 'networkidle2' })
+await sleep(2500)
+
+const view = async (key, ms = 1500) => { await page.keyboard.press(key); await sleep(ms) }
+const clickText = async (text, tag = 'button') => {
+  const ok = await page.evaluate((text, tag) => {
+    const el = [...document.querySelectorAll(tag)].find((e) => e.textContent?.trim().startsWith(text))
+    if (!el) return false
+    el.click(); return true
+  }, text, tag)
+  if (!ok) console.warn(`  (no ${tag} "${text}")`)
+}
+const drag = async (x0, y0, x1, y1, ms = 2000, steps = 60) => {
+  await page.mouse.move(x0, y0); await page.mouse.down()
+  for (let i = 1; i <= steps; i++) { await page.mouse.move(x0 + ((x1 - x0) * i) / steps, y0 + ((y1 - y0) * i) / steps); await sleep(ms / steps) }
+  await page.mouse.up()
+}
+const record = async (name, fn, { speed = 1 } = {}) => {
+  console.log(`▶ ${name}`)
+  const webm = `${OUT}${name}.webm`
+  const rec = await page.screencast({ path: webm })
+  try { await fn() } finally { await rec.stop() }
+  const pts = speed === 1 ? '' : `setpts=${1 / speed}*PTS,`
+  execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', webm, '-vf', `${pts}fps=12,scale=720:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=160[p];[s1][p]paletteuse=dither=bayer:bayer_scale=4`, `${OUT}${name}.gif`])
+  execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', webm, '-vf', `${pts}fps=30,scale=1280:-2`, '-c:v', 'libx264', '-preset', 'slow', '-crf', '26', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', `${OUT}${name}.mp4`])
+  rmSync(webm)
+}
+
+const wanted = new Set(process.argv.slice(2))
+const want = (n) => wanted.size === 0 || wanted.has(n)
+const chaos = await api('GET', '/chaos/config')
+await api('PUT', '/chaos/config', { ...chaos, enabled: false })
+const fleet = await api('GET', '/fleet')
+const gaia = fleet.find((r) => r.type === 'seeder_ugv')?.id ?? 'ugv-1'
+const helios = fleet.find((r) => r.type === 'scout_uav')?.id ?? 'uav-1'
+const atlas = fleet.find((r) => r.type === 'logistics_agv')?.id ?? 'agv-1'
+
+try {
+  if (want('01-site-setup')) await record('01-site-setup', async () => {
+    await view('1', 2000)
+    await clickText('Field boundary', 'button'); await sleep(2500)
+    await clickText('Site analysis', 'button'); await sleep(3500)
+    await clickText('Adaptive layout', 'button'); await sleep(3500)
+    await clickText('Crop', 'button'); await sleep(3500)
+  })
+  if (want('02-operations-map')) await record('02-operations-map', async () => {
+    await view('3', 3000)
+    await drag(900, 400, 760, 330, 3000)
+    await sleep(2500)
+    await page.mouse.move(640, 400); await page.mouse.wheel({ deltaY: -400 }); await sleep(3500)
+  })
+  if (want('03-twin-overview')) await record('03-twin-overview', async () => {
+    await view('4', 9000)
+    await page.keyboard.press('o'); await sleep(500)
+    await drag(700, 450, 500, 420, 4500, 90)
+    await sleep(1500)
+    await page.mouse.move(700, 420); await page.mouse.wheel({ deltaY: -600 }); await sleep(3000)
+  })
+  await page.screenshot({ path: `${OUT}hero-twin.png` })
+  if (want('04-twin-pov')) await record('04-twin-pov', async () => {
+    await clickText(helios, 'button'); await sleep(300)
+    await page.keyboard.press('p'); await sleep(11000)
+  })
+  if (want('05-twin-follow-dispatch')) await record('05-twin-follow-dispatch', async () => {
+    await clickText(gaia, 'button'); await sleep(300)
+    await page.keyboard.press('f'); await sleep(4000)
+    await page.keyboard.press('o'); await sleep(1500)
+    await page.mouse.click(640, 400); await sleep(2500)
+    await page.keyboard.press('f'); await sleep(7000)
+  })
+  if (want('06-world-model')) await record('06-world-model', async () => {
+    await view('2', 3500)
+    await api('POST', '/world/mode', { mode: 'simulation' }); await sleep(1500)
+    await api('POST', '/world/scenarios', { kind: 'drought', days: 30, intensity: 1.5 })
+    await api('POST', '/world/clock', { day_seconds: 4 }); await sleep(10000)
+    await drag(640, 600, 640, 300, 1500); await sleep(3000)
+  })
+  await api('POST', '/world/simulation/reset').catch(() => {})
+  await api('POST', '/world/mode', { mode: 'realtime' })
+  if (want('07-chaos-recovery')) await record('07-chaos-recovery', async () => {
+    await view('3', 2000)
+    await api('POST', '/chaos/inject', { robot_id: gaia, kind: 'motor_jam' }); await sleep(5000)
+    const incs = await api('GET', '/incidents')
+    const inc = incs.find((i) => i.robot_id === gaia && i.state !== 'resolved')
+    if (inc) await api('POST', `/incidents/${inc.id}/recover`)
+    await sleep(4000)
+    await view('4', 6000)
+    await clickText(atlas, 'button'); await sleep(300)
+    await page.keyboard.press('f'); await sleep(70000)
+  }, { speed: 4 })
+  if (want('08-alerts-analytics')) await record('08-alerts-analytics', async () => {
+    await view('5', 4500)
+    await view('6', 5500)
+  })
+  await view('3', 2500)
+  await page.screenshot({ path: `${OUT}hero-operations.png` })
+} finally {
+  await api('PUT', '/chaos/config', chaos).catch(() => {})
+  await api('POST', '/world/mode', { mode: 'realtime' }).catch(() => {})
+  await browser.close()
+  rmSync(`/tmp/arcadia-capture-${process.pid}`, { recursive: true, force: true })
+}
+console.log('done ->', OUT)
