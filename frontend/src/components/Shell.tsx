@@ -1,6 +1,7 @@
 /** Mission-control shell: left navigation rail + status bar with the world clock (real-time twin or simulation sandbox). */
 import { useEffect, useState } from 'react'
-import { Activity, Database, Gauge, Radio, Satellite } from 'lucide-react'
+import { Activity, Database, Gauge, OctagonAlert, Radio, Satellite } from 'lucide-react'
+import { api } from '../lib/api'
 import { clsx } from 'clsx'
 import { useLive } from '../store/live'
 import { VIEWS } from '../lib/nav'
@@ -58,6 +59,14 @@ export function StatusBar({ fps }: { fps: number }) {
   const fleet = useLive((s) => s.fleet)
   const { farm, view } = useUI()
   const active = Object.values(fleet).filter((r) => r.active).length
+  const estop = useLive((s) => s.estop)
+  const notify = useUI((s) => s.notify)
+  const toggleEstop = async () => {
+    try {
+      if (estop) { if (!window.confirm('Release the emergency stop? Robots will accept missions again.')) return; await api.estopRelease(); notify('Emergency stop released', 'ok') }
+      else { await api.estop(); notify('EMERGENCY STOP: every robot halted', 'err') }
+    } catch (e) { notify((e as Error).message, 'err') }
+  }
   const bridgeTone = bridge?.ros_connected ? 'var(--color-leaf)' : bridge?.mode === 'headless' ? 'var(--color-sun)' : 'var(--color-alert)'
   return (
     <header className="flex h-12 shrink-0 items-center gap-4 border-b border-line bg-panel px-4 text-[11px] text-fg-2">
@@ -68,6 +77,10 @@ export function StatusBar({ fps }: { fps: number }) {
       </div>
       <div className="ml-auto flex shrink-0 items-center gap-3 whitespace-nowrap xl:gap-4">
         <WorldClock />
+        <span className="h-4 w-px bg-line" />
+        <button onClick={toggleEstop} aria-pressed={estop} title={estop ? 'Emergency stop engaged: click to release' : 'Emergency stop: halt every robot now'}
+          className={clsx('flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-bold tracking-wide transition-colors', estop ? 'animate-pulse border-alert bg-alert text-white' : 'border-alert/70 bg-alert/15 text-alert hover:bg-alert/30')}>
+          <OctagonAlert size={12} />{estop ? 'STOPPED · release' : 'E-STOP'}</button>
         <span className="h-4 w-px bg-line" />
         <span className="flex items-center gap-1.5" title="Dashboard link"><Dot color={connected ? 'var(--color-leaf)' : 'var(--color-alert)'} pulse={connected} />link</span>
         <span className="flex items-center gap-1.5" title={`Simulation bridge: ${bridge?.mode ?? '—'}`}><Radio size={12} style={{ color: bridgeTone }} /><span className="mono hidden w-[96px] truncate lg:inline">{bridge?.ros_connected ? 'ROS 2 · Webots' : bridge?.mode === 'headless' ? 'headless twin' : bridge?.mode ?? '—'}</span></span>

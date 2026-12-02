@@ -15,6 +15,8 @@ KEY_DISPATCH_PAUSED = "arcadia:dispatch_paused"
 KEY_CHAOS_CONFIG = "arcadia:chaos_config"
 KEY_BRIDGE_STATUS = "arcadia:bridge_status"
 KEY_ENERGY = "arcadia:energy"           # hash infra_id -> json
+KEY_ESTOP = "arcadia:estop"             # "1" while the fleet emergency stop is engaged
+KEY_ZONES = "arcadia:zones:{farm_id}"   # json list of keep-out / slow zones (ENU + lnglat)
 
 _async_client: redis_async.Redis | None = None
 _sync_client: redis_sync.Redis | None = None

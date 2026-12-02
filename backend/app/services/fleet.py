@@ -8,7 +8,7 @@ import uuid
 from typing import Any
 
 from app.core.redis import (
-    CH_COMMANDS, CH_DASHBOARD, KEY_ACTIVE_FARM, KEY_DISPATCH_PAUSED, KEY_FLEET, get_redis, get_sync_redis,
+    CH_COMMANDS, CH_DASHBOARD, KEY_ACTIVE_FARM, KEY_DISPATCH_PAUSED, KEY_ESTOP, KEY_FLEET, get_redis, get_sync_redis,
 )
 from app.schemas import Command
 
@@ -72,6 +72,30 @@ async def set_active_farm_id(farm_id: str | None) -> None:
 
 async def is_dispatch_paused() -> bool:
     return (await get_redis().get(KEY_DISPATCH_PAUSED)) == "1"
+
+
+async def is_estopped() -> bool:
+    return (await get_redis().get(KEY_ESTOP)) == "1"
+
+
+async def set_estop(engaged: bool, actor: str = "operator") -> None:
+    """Fleet emergency stop: every robot halts and drops its mission, dispatch pauses, nothing moves
+    until the stop is released. The `estop` command goes straight to the robots, not through the queue."""
+    r = get_redis()
+    if engaged:
+        await r.set(KEY_ESTOP, "1")
+        await r.set(KEY_DISPATCH_PAUSED, "1")
+        await send_command(Command(kind="estop", payload={"by": actor}))
+    else:
+        await r.delete(KEY_ESTOP)
+        await r.set(KEY_DISPATCH_PAUSED, "0")
+        await send_command(Command(kind="estop_release", payload={"by": actor}))
+    await publish_dashboard({"t": "estop", "engaged": engaged, "by": actor})
+    await publish_dashboard({"t": "dispatch", "paused": engaged})
+
+
+def sync_estopped() -> bool:
+    return get_sync_redis().get(KEY_ESTOP) == "1"
 
 
 async def set_dispatch_paused(paused: bool) -> None:

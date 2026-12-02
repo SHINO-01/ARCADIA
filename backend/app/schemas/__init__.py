@@ -55,7 +55,7 @@ class Command(BaseModel):
     """Backend -> simulation command (ROS arcadia_msgs/Command mirrors this)."""
     kind: Literal["mission", "cancel", "return_home", "chaos", "clear_fault", "world_load",
                   "set_active", "tow", "pause", "resume", "set_speed", "set_view", "set_irradiance",
-                  "field_state", "weather"]
+                  "field_state", "weather", "zones", "estop", "estop_release"]
     robot_id: str | None = None
     payload: dict[str, Any] = Field(default_factory=dict)
     command_id: str | None = None

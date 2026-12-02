@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import { fmt } from '../lib/format'
-import { CROP_COLORS } from '../lib/types'
+import { CROP_COLORS, type AuditRow } from '../lib/types'
 import { useLive } from '../store/live'
 import { useUI } from '../store/ui'
 import { Card, Chip, Empty, Kpi, Panel, Spark } from '../components/ui'
@@ -64,8 +64,35 @@ export function AlertsView() {
       <div className="row-span-2 min-h-0"><AnomalyHistory /></div>
       <div className="min-h-0"><IncidentsPanel /></div>
       <div className="min-h-0"><ChaosPanel /></div>
-      <div className="col-span-2 min-h-0"><FeedPanel /></div>
+      <div className="min-h-0"><FeedPanel /></div>
+      <div className="min-h-0"><AuditPanel /></div>
     </div>
+  )
+}
+
+/** Who did what: every operator action on the API, newest first (live). */
+function AuditPanel() {
+  const [rows, setRows] = useState<AuditRow[]>([])
+  const tick = useLive((s) => s.auditTick)
+  useEffect(() => { api.audit(80).then(setRows).catch(() => {}) }, [tick])
+  const label = (r: AuditRow) => {
+    const [m, p] = r.action.split(' ')
+    const path = (p ?? '').replace('/api/', '')
+    const body = r.detail?.body
+    const short = body && typeof body === 'object' ? Object.entries(body as Record<string, unknown>).slice(0, 3).map(([k, v]) => `${k}=${typeof v === 'object' ? JSON.stringify(v).slice(0, 30) : String(v)}`).join(' ') : ''
+    return `${m} ${path}${short ? ` · ${short}` : ''}`
+  }
+  return (
+    <Card title="Audit log" icon={<ShieldCheck size={15} />} right={<Chip>{rows.length}</Chip>}>
+      {!rows.length && <Empty icon={<ShieldCheck size={26} />} title="No operator actions yet">Dispatches, routes, the emergency stop, recoveries, zones, chaos injections and world changes are recorded here with who did them.</Empty>}
+      <ul className="space-y-1">{rows.map((r) => (
+        <li key={r.id} className={clsx('flex items-start gap-2 rounded-md px-2 py-1 text-[11px]', r.ok ? 'bg-panel-2/40' : 'bg-alert/10')}>
+          <span className="num shrink-0 text-fg-3">{new Date(r.ts).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}</span>
+          <span className="shrink-0 font-semibold text-leaf">{r.actor}</span>
+          <span className="truncate text-fg">{label(r)}</span>
+          {!r.ok && <Chip tone="bad">{String((r.detail as { status?: number }).status ?? 'failed')}</Chip>}
+        </li>))}</ul>
+    </Card>
   )
 }
 

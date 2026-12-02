@@ -37,17 +37,43 @@ DEFAULT_PCT_PER_M = 0.045
 _net_cache: dict[tuple[str, float], TrackNetwork] = {}
 
 
+def _network_without(tracks: list[dict], keepouts: list) -> TrackNetwork:
+    """The track network with every leg that touches a keep-out zone removed, so routes go round."""
+    if not keepouts:
+        return TrackNetwork(tracks)
+    from shapely.geometry import LineString
+    from shapely.ops import unary_union
+    blocked = unary_union(keepouts)
+    kept = []
+    for t in tracks:
+        cs = t["coords"]
+        if len(cs) < 2:
+            continue
+        ln = LineString(cs)
+        if not ln.intersects(blocked):
+            kept.append(t)
+            continue
+        for k in range(len(cs) - 1):  # keep the legs outside the zone
+            leg = LineString([cs[k], cs[k + 1]])
+            if not leg.intersects(blocked):
+                kept.append({**t, "coords": [cs[k], cs[k + 1]]})
+    return TrackNetwork(kept)
+
+
 def track_network(farm: Farm) -> TrackNetwork | None:
-    """Cached per farm world revision."""
+    """Cached per farm world revision and keep-out set (zones come from Redis, shared by API and workers)."""
     w = farm.world_config or {}
     if w.get("schema", 0) < 3:
         return None
-    key = (farm.id, float(w.get("farm", {}).get("revision", 0.0)))
+    from app.services.zones import keepout_polygons, sync_zones
+    zs = sync_zones(farm.id)
+    keep = keepout_polygons(zs)
+    key = (farm.id, float(w.get("farm", {}).get("revision", 0.0)), tuple(sorted(z["id"] for z in zs if z.get("kind") == "keepout")))
     net = _net_cache.get(key)
     if net is None:
         for k in [k for k in _net_cache if k[0] == farm.id]:
             del _net_cache[k]
-        net = _net_cache[key] = TrackNetwork(w["tracks"])
+        net = _net_cache[key] = _network_without(w["tracks"], keep)
     return net
 
 

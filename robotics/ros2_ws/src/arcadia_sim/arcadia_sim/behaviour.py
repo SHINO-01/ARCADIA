@@ -105,6 +105,18 @@ def _turns(pts: list[tuple[float, float]], tol: float = 0.25) -> list[tuple[floa
     return out
 
 
+def point_in_ring(ring: list, x: float, y: float) -> bool:
+    """Even-odd point-in-polygon for a [[x, y], ...] ring (ENU)."""
+    inside = False
+    n = len(ring)
+    for i in range(n):
+        xi, yi = ring[i]
+        xj, yj = ring[i - 1]
+        if (yi > y) != (yj > y) and x < (xj - xi) * (y - yi) / ((yj - yi) or 1e-12) + xi:
+            inside = not inside
+    return inside
+
+
 def join_tracks(m: dict, graph: TrackGraph, x: float, y: float, near: float = 1.5) -> dict:
     """Prepend an on-track approach from (x, y) to a ground mission's first waypoint, so a unit
     whose mission was planned from a stale pose still reaches it along the tracks. Shifts the
@@ -178,7 +190,7 @@ class Behaviour:
 
     @property
     def immobilised(self) -> bool:
-        return self.fault is not None and self.fault.kind in ("motor_jam", "battery_drop", "stuck_terrain")
+        return self.fault is not None and self.fault.kind in ("motor_jam", "battery_drop", "stuck_terrain", "geofence")
 
     @property
     def on_pass(self) -> bool:
@@ -241,6 +253,9 @@ class Behaviour:
             self.mission = None
         elif fault == "stuck_terrain":
             self.status, self.motor_temp = "stranded", 70.0
+            self.mission = None
+        elif fault == "geofence":  # inside a keep-out zone: stop where we are, the operator decides
+            self.status = "fault"
             self.mission = None
         elif fault == "network_latency":
             self.latency_ms = float(params.get("latency_ms", 1800.0))

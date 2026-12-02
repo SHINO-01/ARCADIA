@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { clsx } from 'clsx'
 import { FarmMap, type FarmMapHandle } from './components/FarmMap'
 import { CommandBar } from './components/CommandBar'
+import { ZonesPanel } from './components/ZonesPanel'
 import { Legend } from './components/Legend'
 import { NavRail, StatusBar } from './components/Shell'
 import { VIEW_KEYS } from './lib/nav'
@@ -76,10 +77,19 @@ export default function App() {
           {/* Single map instance positioned over the active view's MapSlot; never re-mounted */}
           <div className={clsx('absolute overflow-hidden rounded-lg', !mapVisible && 'pointer-events-none opacity-0')}
             style={rect && mapVisible ? { top: rect.top, left: rect.left, width: rect.width, height: rect.height } : { top: 0, left: 0, width: 2, height: 2 }}>
-            <FarmMap ref={mapRef} visible={mapVisible} onDrawn={(feature, areaM2) => setDrawn({ feature, areaM2 })} onFps={setFps} />
+            <FarmMap ref={mapRef} visible={mapVisible} onFps={setFps} onDrawn={(feature, areaM2) => {
+              const purpose = useUI.getState().drawPurpose
+              if (purpose === 'boundary') { setDrawn({ feature, areaM2 }); return }
+              const n = useLive.getState().zones.filter((z) => z.kind === purpose).length + 1
+              api.createZone({ kind: purpose, name: purpose === 'keepout' ? `Keep-out ${n}` : `Slow zone ${n}`, polygon: feature.geometry.coordinates[0], speed_mps: purpose === 'slow' ? 0.8 : undefined })
+                .then(() => useUI.getState().notify(purpose === 'keepout' ? 'Keep-out zone added: routes now go round it' : 'Slow zone added (0.8 m/s)', 'ok'))
+                .catch((e) => useUI.getState().notify((e as Error).message, 'err'))
+              mapRef.current?.clearDraw(); useUI.getState().setDrawPurpose('boundary')
+            }} />
             {view === 'plan' && farm?.plan && <div className="pointer-events-none absolute bottom-3 left-3 z-20"><Legend /></div>}
             {view === 'ops' && farm?.plan && <div className="pointer-events-none absolute left-3 top-3 z-20"><Legend compact /></div>}
             {view === 'ops' && <CommandBar />}
+            {view === 'ops' && farm?.status === 'active' && <ZonesPanel onDraw={(p) => { useUI.getState().setDrawPurpose(p); mapRef.current?.startDraw() }} />}
             {view === 'plan' && onboarding && <Onboarding onClose={() => setOnboarding(false)}
               onLocate={(lng, lat) => mapRef.current?.flyTo(lng, lat, 15.5)}
               onDraw={() => { setOnboarding(false); mapRef.current?.startDraw() }} />}

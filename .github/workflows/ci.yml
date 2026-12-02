@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  backend:
+    name: Backend tests (headless twin, agro, layout, routing)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the backend image
+        run: docker build -t arcadia-backend:ci backend
+      - name: Lint
+        run: docker run --rm arcadia-backend:ci sh -c "python -m ruff --version >/dev/null 2>&1 && python -m ruff check app --select F,E9 || pip install -q ruff && ruff check app --select F,E9"
+      - name: Tests
+        run: docker run --rm -v "$PWD/backend/tests:/app/tests:ro" arcadia-backend:ci python -m pytest -q -p no:cacheprovider tests
+
+  frontend:
+    name: Frontend typecheck and lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - run: npx tsc -b --noEmit
+      - run: npx oxlint src
+      - run: npm run build
+
+  robotics:
+    name: Robotics workspace builds (ROS 2 + Webots headers)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    container: ros:jazzy
+    steps:
+      - uses: actions/checkout@v4
+      - name: Syntax-check the Python controllers and the launch file
+        run: |
+          python3 -m py_compile robotics/ros2_ws/src/arcadia_sim/arcadia_sim/*.py robotics/ros2_ws/src/arcadia_bringup/launch/arcadia.launch.py
+      - name: Build the message package
+        run: |
+          . /opt/ros/jazzy/setup.sh
+          cd robotics/ros2_ws && colcon build --packages-select arcadia_msgs --event-handlers console_cohesion+

@@ -199,9 +199,18 @@ class BridgeManager:
             await self._send_world_load()
         await self._publish_status()
 
+    async def _send_zones(self) -> None:
+        if not self.farm_id:
+            return
+        from app.services.zones import zones
+        zs = await zones(self.farm_id)
+        cmd = Command(kind="zones", payload={"farm_id": self.farm_id, "zones": zs})
+        await self.dispatch_command(cmd)
+
     async def _send_world_load(self) -> None:
         cmd = Command(kind="world_load", payload={"farm_id": self.farm_id, "world": self.world})
         await self.ros.publish(TOPIC_CMD, self._cmd_to_ros(cmd))
+        await self._send_zones()
 
     # ------------------------------------------------------------------ commands
     async def _command_loop(self) -> None:

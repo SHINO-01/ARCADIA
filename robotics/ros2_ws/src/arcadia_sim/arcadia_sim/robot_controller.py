@@ -31,7 +31,7 @@ from rclpy.qos import QoSProfile, ReliabilityPolicy  # noqa: E402
 from sensor_msgs.msg import Imu  # noqa: E402
 
 from arcadia_msgs.msg import Battery, Command, Event, State  # noqa: E402
-from arcadia_sim.behaviour import WORK_SPEED, BatteryModel, Behaviour, TrackGraph, join_tracks  # noqa: E402
+from arcadia_sim.behaviour import WORK_SPEED, BatteryModel, Behaviour, TrackGraph, join_tracks, point_in_ring  # noqa: E402
 
 SPECS = {
     "scout_uav": {"max_speed": 6.0, "battery_wh": 900, "idle_w": 25, "solar_skin_w": 12, "cruise_alt": 6.0, "sensor_radius_m": 9.0, "v": 22.2},
@@ -75,6 +75,8 @@ class ArcadiaRobot(Node):
         self._leg_from: tuple[float, float] = (0.0, 0.0)
         self.docks: list[tuple[float, float]] = []
         self.irradiance = 1.0
+        self.zones: list[dict] = []   # keep-out / slow zones (ENU rings) from the backend
+        self.estop = False
 
         self.b = Behaviour(name, self.robot_type, self.spec,
                            BatteryModel(self.spec["battery_wh"], idle_w=self.spec["idle_w"], solar_skin_w=self.spec["solar_skin_w"],
@@ -150,6 +152,27 @@ class ArcadiaRobot(Node):
                         self.b.status = "idle" if self.active else "offline"
             except json.JSONDecodeError:
                 pass
+            return
+        if msg.kind == "zones" and not msg.robot_id:
+            try:
+                self.zones = [z for z in json.loads(msg.payload_json or "{}").get("zones", []) if len(z.get("xy", [])) >= 3]
+            except (ValueError, json.JSONDecodeError):
+                pass
+            return
+        if msg.kind == "estop" and not msg.robot_id:  # fleet emergency stop: halt now, drop the mission
+            self.estop = True
+            self.b.cancel()
+            if self.motors:
+                self.set_wheels(0.0, 0.0)
+            if self.active and self.b.status in ("idle", "active", "returning", "towing"):
+                self.b.status = "estop"
+            self.get_logger().warning("EMERGENCY STOP engaged")
+            return
+        if msg.kind == "estop_release" and not msg.robot_id:
+            self.estop = False
+            if self.b.status == "estop":
+                self.b.status = "idle"
+            self.get_logger().info("emergency stop released")
             return
         if msg.kind == "set_irradiance" and not msg.robot_id:  # broadcast from the weather model
             try:
@@ -299,6 +322,9 @@ class ArcadiaRobot(Node):
                         blocked = True
                         break
         vmax = self.spec["max_speed"]
+        for z in self.zones:  # slow zones cap the speed
+            if z.get("kind") == "slow" and z.get("speed_mps") and point_in_ring(z["xy"], pos[0], pos[1]):
+                vmax = min(vmax, float(z["speed_mps"]))
         if self.b.on_pass:
             vmax = min(vmax, WORK_SPEED)  # tool engaged on the work pass
         if abs(err) > 0.5:
@@ -385,6 +411,20 @@ class ArcadiaRobot(Node):
                     self.publish_diag(pos, 0.0)
                 self.b.sim_time += self.dt
                 continue
+            # safety: an engaged e-stop holds the unit; a ground unit inside a keep-out stops with a fault
+            if self.estop:
+                if self.motors:
+                    self.set_wheels(0.0, 0.0)
+                self.b.sim_time += self.dt
+                if self.b.sim_time - last_batt >= 0.5:
+                    last_batt = self.b.sim_time
+                    self.publish_odom(pos, yaw, 0.0); self.publish_state(0.0); self.publish_diag(pos, 0.0)
+                continue
+            if not self.is_uav and self.b.fault is None:
+                for z in self.zones:
+                    if z.get("kind") == "keepout" and point_in_ring(z["xy"], pos[0], pos[1]):
+                        self.b.inject("geofence", {"zone": z.get("name") or z.get("id", "")}, pos[:2])
+                        break
             # reflex: nearest charging dock by travel distance, along the tracks for ground units
             self.b.low_battery_rth(lambda pos=pos: self.dock_route(pos))
             target = self.b.tick(self.dt, pos, self.irradiance)

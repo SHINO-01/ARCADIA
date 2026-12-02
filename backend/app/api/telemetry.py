@@ -99,7 +99,7 @@ async def ws_telemetry(ws: WebSocket):
     await ps.subscribe(CH_TELEMETRY, CH_DASHBOARD)
     # initial snapshot
     await ws.send_text(json.dumps({"t": "snapshot", "fleet": await fleet.get_fleet(), "bridge": bridge.status(),
-                                   "dispatch_paused": await fleet.is_dispatch_paused(),
+                                   "dispatch_paused": await fleet.is_dispatch_paused(), "estop": await fleet.is_estopped(),
                                    "energy": [json.loads(v) for v in (await r.hgetall(KEY_ENERGY)).values()]}))
 
     async def reader():

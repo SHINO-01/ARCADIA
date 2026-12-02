@@ -110,6 +110,8 @@ export interface FeedEvent { id: number; t: number; kind: string; robot_id?: str
 export const ROBOT_LABEL: Record<string, string> = {
   scout_uav: 'Scout UAV', seeder_ugv: 'Seeder UGV', cropcare_ugv: 'Crop Care UGV', harvester_ugv: 'Harvester UGV', logistics_agv: 'Logistics AGV',
 }
+export interface Zone { id: string; kind: 'keepout' | 'slow'; name: string; speed_mps: number | null; lnglat: number[][]; xy: number[][] }
+export interface AuditRow { id: number; ts: string; actor: string; action: string; target: string | null; detail: Record<string, unknown>; ok: boolean }
 export interface Validation { score: number; passed: boolean; pass_score: number; checks: { id: string; label: string; weight: number; earned: number; ok: boolean; detail: string }[] }
 
 export const ROBOT_COLOR: Record<string, string> = {
@@ -120,6 +122,6 @@ export const TRACK_COLOR: Record<string, string> = { headland: '#b39b78', alley:
 export const CROP_COLORS: Record<string, string> = { wheat: '#e2c27a', maize: '#f0a742', soybean: '#8fd17a', soy: '#8fd17a', tomato: '#ff6b5e', lettuce: '#5fd7a0' }
 
 export const STATUS_COLOR: Record<string, string> = {
-  idle: '#a3b8aa', active: '#7ce38b', returning: '#5cc8ff', charging: '#f5c451', fault: '#ff9f6b', stranded: '#ff4d5e',
+  idle: '#a3b8aa', active: '#7ce38b', returning: '#5cc8ff', charging: '#f5c451', fault: '#ff9f6b', stranded: '#ff4d5e', estop: '#ff4d5e',
   towing: '#c7a4ff', towed: '#ff7a59', offline: '#4b5f52',
 }

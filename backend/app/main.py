@@ -38,7 +38,11 @@ app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan,
               docs_url="/api/docs", openapi_url="/api/openapi.json")
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_methods=["*"], allow_headers=["*"])
 
-for r in (farms.router, world.router, fleet.router, missions.router, incidents.router, chaos.router, telemetry.router):
+from app.api import audit as audit_api, zones as zones_api  # noqa: E402
+from app.services.audit import AuditMiddleware  # noqa: E402
+
+app.add_middleware(AuditMiddleware)
+for r in (farms.router, world.router, fleet.router, missions.router, incidents.router, chaos.router, telemetry.router, zones_api.router, audit_api.router):
     app.include_router(r, prefix="/api")
 
 

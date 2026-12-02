@@ -1,5 +1,6 @@
 from app.models.entities import (  # noqa: F401
     Anomaly,
+    AuditLog,
     EnergyLog,
     Farm,
     FarmDaily,
@@ -12,4 +13,5 @@ from app.models.entities import (  # noqa: F401
     WeatherDaily,
     WorldState,
     YieldRecord,
+    Zone,
 )

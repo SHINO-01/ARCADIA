@@ -25,6 +25,7 @@ FAULT_TITLES = {
     "network_latency": "Network degradation: telemetry latency spike",
     "sensor_glitch": "Sensor fault: localisation glitch",
     "stuck_terrain": "Terrain entrapment: wheels slipping, unit immobilised",
+    "geofence": "Geofence: unit inside a keep-out zone, stopped",
 }
 TOW_REQUIRED = {"motor_jam", "battery_drop", "stuck_terrain"}
 

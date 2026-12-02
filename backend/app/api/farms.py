@@ -342,6 +342,8 @@ async def activate_farm(farm_id: str, s: AsyncSession = Depends(get_session)):
     await bridge.activate_farm(farm, robots_state)
     from app.services.world_engine import world as world_engine
     await world_engine.load(farm.id)
+    from app.services import zones as zone_svc
+    await zone_svc.publish(farm)
     return farm
 
 

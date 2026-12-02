@@ -1,7 +1,7 @@
 """Layer 4/5: fleet state, operator overrides (click-to-dispatch), dispatch queue control."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Request
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,6 +9,7 @@ from app.core.db import get_session
 from app.models import Farm, FieldSection, Mission, Robot
 from app.schemas import Command, DispatchRequest, MissionOut, RobotOut, RouteRequest
 from app.services import fleet
+from app.services import zones as zone_svc
 from app.services.geo import Origin
 from app.workers.tasks import dispatch_mission
 
@@ -27,6 +28,26 @@ async def get_fleet(s: AsyncSession = Depends(get_session)):
     return out
 
 
+@router.get("/estop")
+async def estop_state():
+    return {"engaged": await fleet.is_estopped()}
+
+
+@router.post("/estop")
+async def estop(request: Request):
+    """Fleet emergency stop: every robot halts now and drops its mission; dispatch pauses."""
+    from app.services.audit import actor_of
+    await fleet.set_estop(True, actor_of(request))
+    return {"engaged": True}
+
+
+@router.post("/estop/release")
+async def estop_release(request: Request):
+    from app.services.audit import actor_of
+    await fleet.set_estop(False, actor_of(request))
+    return {"engaged": False}
+
+
 @router.post("/{robot_id}/dispatch", response_model=MissionOut, status_code=201)
 async def operator_dispatch(robot_id: str, body: DispatchRequest, s: AsyncSession = Depends(get_session)):
     """Click-to-Dispatch Override: bypasses the automated queue and publishes a waypoint immediately."""
@@ -36,6 +57,8 @@ async def operator_dispatch(robot_id: str, body: DispatchRequest, s: AsyncSessio
     if not robot.farm_id:
         raise HTTPException(409, "robot is not assigned to an active farm")
     farm = await s.get(Farm, robot.farm_id)
+    if await fleet.is_estopped():
+        raise HTTPException(409, "emergency stop is engaged: release it before dispatching")
     origin = Origin(farm.centroid_lat, farm.centroid_lng)
     live = await fleet.get_robot(robot_id) or {}
     rx, ry = float(live.get("x", robot.x or 0)), float(live.get("y", robot.y or 0))
@@ -114,6 +137,13 @@ async def _route_waypoints(s: AsyncSession, robot_id: str, body: RouteRequest) -
     z = 6.0 if robot.type == "scout_uav" else 0.0
     pts = [origin.to_xy(w.lat, w.lng) if w.lat is not None and w.lng is not None else (w.x, w.y) for w in body.waypoints]
     wps: list[dict] = []
+    zs = await zone_svc.zones(farm.id)
+    for x, y in pts:
+        hit = zone_svc.inside_keepout(zs, x, y)
+        if hit:
+            raise HTTPException(409, f"waypoint is inside keep-out zone '{hit.get('name') or hit['id']}'")
+    if await fleet.is_estopped():
+        raise HTTPException(409, "emergency stop is engaged: release it before sending robots anywhere")
     if robot.type == "scout_uav":
         for x, y in pts:
             lat, lng = origin.to_latlng(x, y)

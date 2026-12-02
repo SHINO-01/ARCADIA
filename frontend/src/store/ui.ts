@@ -3,6 +3,7 @@ import type { Farm } from '../lib/types'
 
 export type View = 'plan' | 'world' | 'ops' | 'twin' | 'alerts' | 'analytics'
 export type Mode = 'draw' | 'plan' | 'ops'
+export type DrawPurpose = 'boundary' | 'keepout' | 'slow'
 export type DispatchKind = 'goto' | 'seed' | 'fertilise' | 'weed' | 'spray' | 'harvest' | 'survey'
 export type MapLayer = 'plan' | 'state' | 'ndvi' | 'moisture' | 'health' | 'yield' | 'crop'
 export interface RoutePoint { lat: number; lng: number }
@@ -10,6 +11,7 @@ export interface RoutePoint { lat: number; lng: number }
 interface UIState {
   view: View
   mode: Mode
+  drawPurpose: DrawPurpose         // what the map's polygon tool is drawing
   farms: Farm[]
   farm: Farm | null
   selected: string[]                 // RTS-style unit selection (ctrl/shift-click for multi)
@@ -26,6 +28,7 @@ interface UIState {
   toast: { msg: string; kind: 'ok' | 'err' | 'info'; id: number } | null
   setView: (v: View) => void
   setMode: (m: Mode) => void
+  setDrawPurpose: (p: DrawPurpose) => void
   setFarms: (f: Farm[]) => void
   setFarm: (f: Farm | null) => void
   select: (ids: string[], primary?: string | null) => void
@@ -47,7 +50,7 @@ interface UIState {
 
 let toastId = 0
 export const useUI = create<UIState>((set) => ({
-  view: 'plan', mode: 'draw', farms: [], farm: null, selected: [], selectedRobot: null, dispatchArm: null, route: [], routeLoop: true,
+  view: 'plan', mode: 'draw', drawPurpose: 'boundary', farms: [], farm: null, selected: [], selectedRobot: null, dispatchArm: null, route: [], routeLoop: true,
   hoverInfo: null, layer: 'state', overlays: { detections: true, imagery: false, soil: null }, onboarding: false, follow: null, mapSlot: null, toast: null,
   setView: (view) => set((s) => ({ view, mode: view === 'plan' ? (s.farm ? 'plan' : 'draw') : view === 'ops' ? 'ops' : s.mode })),
   setMode: (mode) => set({ mode }),
@@ -63,6 +66,7 @@ export const useUI = create<UIState>((set) => ({
   addRoutePoint: (p) => set((s) => ({ route: [...s.route, p] })),
   popRoutePoint: () => set((s) => ({ route: s.route.slice(0, -1) })),
   clearRoute: () => set({ route: [] }),
+  setDrawPurpose: (drawPurpose) => set({ drawPurpose }),
   setRouteLoop: (routeLoop) => set({ routeLoop }),
   setHoverInfo: (hoverInfo) => set({ hoverInfo }),
   setLayer: (layer) => set({ layer }),

@@ -5,7 +5,7 @@
  */
 import { create } from 'zustand'
 import { useWorld } from './world'
-import type { BridgeStatus, DockReading, FeedEvent, Incident, Mission, Robot, TelemetryFrame } from '../lib/types'
+import type { BridgeStatus, DockReading, FeedEvent, Incident, Mission, Robot, TelemetryFrame, Zone } from '../lib/types'
 
 export interface TrackPoint { x: number; y: number; lat: number; lng: number; t: number }
 export interface LiveRobot {
@@ -66,6 +66,9 @@ interface LiveState {
   chaosFlash: { robot_id: string; fault: string; t: number } | null
   cellVersion: number
   fieldVersion: number
+  estop: boolean
+  zones: Zone[]
+  auditTick: number
   telemetryRate: number
   setFleet: (robots: Robot[]) => void
   setIncidents: (i: Incident[]) => void
@@ -79,7 +82,7 @@ let rateCount = 0
 
 export const useLive = create<LiveState>((set, get) => ({
   connected: false, bridge: null, fleet: {}, docks: {}, energyHist: {}, incidents: [], pendingModal: null, missions: [], feed: [],
-  dispatchPaused: false, chaosFlash: null, cellVersion: 0, fieldVersion: 0, telemetryRate: 0,
+  dispatchPaused: false, chaosFlash: null, cellVersion: 0, fieldVersion: 0, estop: false, zones: [], auditTick: 0, telemetryRate: 0,
   setFleet: (robots) => set({ fleet: Object.fromEntries(robots.map((r) => [r.id, { ...get().fleet[r.id], ...r }])) }),
   setIncidents: (incidents) => set({ incidents }),
   setMissions: (missions) => set({ missions }),
@@ -105,7 +108,7 @@ export const useLive = create<LiveState>((set, get) => ({
           case 'telemetry': rateCount++; ingestTelemetry(m as TelemetryFrame); break
           case 'snapshot': {
             const fleet = m.fleet as Record<string, Robot>
-            set({ fleet, bridge: m.bridge, dispatchPaused: !!m.dispatch_paused,
+            set({ fleet, bridge: m.bridge, dispatchPaused: !!m.dispatch_paused, estop: !!m.estop,
               docks: Object.fromEntries((m.energy as DockReading[]).map((d) => [d.slug, d])) })
             break
           }
@@ -145,6 +148,9 @@ export const useLive = create<LiveState>((set, get) => ({
             useWorld.getState().apply(m)
             break
           }
+          case 'estop': set({ estop: !!m.engaged }); pushFeed({ kind: m.engaged ? 'estop' : 'estop_release', robot_id: null, severity: m.engaged ? 'ERROR' : 'INFO', payload: { by: m.by } }); break
+          case 'zones': set({ zones: (m.zones as Zone[]) ?? [] }); break
+          case 'audit': set((s) => ({ auditTick: s.auditTick + 1 })); break
           case 'field_state': {
             for (const [id, v] of Object.entries(m.s as Record<string, number[]>)) { fieldVisuals.set(id, v); fieldDirty.add(id) }
             fieldVersion++

@@ -105,6 +105,9 @@ export const FarmMap = forwardRef<FarmMapHandle, FarmMapProps>(function FarmMap(
         paint: { 'fill-color': ['match', ['get', 'kind'], 'solar_dock', INFRA_COLOR.solar_dock, 'wind_dock', INFRA_COLOR.wind_dock, 'storage', INFRA_COLOR.storage, INFRA_COLOR.repair_station], 'fill-opacity': 0.55 } })
       map.addSource('weeds', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
       map.addLayer({ id: 'weeds', type: 'circle', source: 'weeds', paint: { 'circle-radius': ['interpolate', ['linear'], ['zoom'], 15, 2.5, 18, 6], 'circle-color': '#ff4d5e', 'circle-stroke-color': '#0b1410', 'circle-stroke-width': 1 } })
+      map.addSource('zones', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
+      map.addLayer({ id: 'zone-fill', type: 'fill', source: 'zones', paint: { 'fill-color': ['match', ['get', 'kind'], 'slow', '#e2b44a', '#f06464'], 'fill-opacity': 0.22 } })
+      map.addLayer({ id: 'zone-line', type: 'line', source: 'zones', paint: { 'line-color': ['match', ['get', 'kind'], 'slow', '#e2b44a', '#f06464'], 'line-width': 2, 'line-dasharray': [2, 1.5] } })
       map.addSource('detect', { type: 'geojson', data: { type: 'FeatureCollection', features: [] } })
       map.addLayer({ id: 'detect-obst', type: 'fill', source: 'detect', filter: ['==', ['geometry-type'], 'Polygon'],
         paint: { 'fill-color': ['match', ['get', 'kind'], 'building', '#e3825a', 'water', '#5fade8', 'trees', '#2f7d4a', '#888'], 'fill-opacity': 0.45, 'fill-outline-color': '#0a0f0d' } })
@@ -210,9 +213,15 @@ export const FarmMap = forwardRef<FarmMapHandle, FarmMapProps>(function FarmMap(
     return () => { ro.disconnect(); altaraRef.current?.destroy(); map.remove(); mapRef.current = null }
   }, []) // eslint-disable-line react-hooks/exhaustive-deps
 
+  // keep-out / slow zones from the live store
+  const zones = useLive((s) => s.zones)
+  useEffect(() => {
+    const src = ready ? (mapRef.current?.getSource('zones') as GeoJSONSource | undefined) : undefined
+    src?.setData({ type: 'FeatureCollection', features: zones.map((z) => ({ type: 'Feature', properties: { id: z.id, kind: z.kind, name: z.name }, geometry: { type: 'Polygon', coordinates: [z.lnglat] } })) })
+  }, [zones, ready])
   // resize when the view that hosts the map becomes visible again; pause the robot canvas while hidden
   useEffect(() => { altaraRef.current?.setActive(visible); if (visible && mapRef.current) setTimeout(() => mapRef.current?.resize(), 30) }, [visible])
-  useEffect(() => { if (ready && mode !== 'draw' && boundary.current.active) resetBoundary() }, [mode, ready]) // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { if (ready && mode !== 'draw' && boundary.current.active && useUI.getState().drawPurpose === 'boundary') resetBoundary() }, [mode, ready]) // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (!boundary.current.active) return

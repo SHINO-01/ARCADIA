@@ -31,7 +31,7 @@ WORK_SPEED = 0.5  # m/s while a tool is engaged on a work pass
 WORK_KINDS = ("seed", "fertilise", "weed", "spray", "harvest")
 WORK_EVENT = {"seed": "seeded", "fertilise": "fertilised", "weed": "weeded", "spray": "sprayed", "harvest": "harvested"}
 SEEN_COOLDOWN_S = 20.0
-BROADCAST = ("field_state", "weather", "set_irradiance", "set_view", "world_load")
+BROADCAST = ("field_state", "weather", "set_irradiance", "set_view", "world_load", "zones", "estop", "estop_release")
 
 
 @dataclass
@@ -103,6 +103,8 @@ class HeadlessTwin:
         self._paused = False
         self.sim_time = 0.0
         self.speed_factor = 1.0
+        self.estop = False
+        self.zones: list[dict] = []
 
     # ------------------------------------------------------------- lifecycle
     def start(self) -> None:
@@ -158,6 +160,27 @@ class HeadlessTwin:
             return
         if cmd.kind == "weather":
             self.wet_tracks = bool(cmd.payload.get("wet_tracks", False))
+            return
+        if cmd.kind == "zones":
+            from shapely.geometry import Polygon
+            self.zones = [{**z, "poly": Polygon(z["xy"])} for z in cmd.payload.get("zones", []) if len(z.get("xy", [])) >= 3]
+            return
+        if cmd.kind == "estop":
+            self.estop = True
+            for rb in self.robots.values():
+                if rb.mission is not None:
+                    await self._end_mission(rb, ok=False, reason="emergency stop")
+                rb.speed = 0.0
+                if rb.active and rb.status in ("idle", "active", "returning", "towing"):
+                    rb.status = "estop"
+            log.warning("EMERGENCY STOP engaged by %s", cmd.payload.get("by", "?"))
+            return
+        if cmd.kind == "estop_release":
+            self.estop = False
+            for rb in self.robots.values():
+                if rb.status == "estop":
+                    rb.status = "idle"
+            log.info("emergency stop released by %s", cmd.payload.get("by", "?"))
             return
         if cmd.kind in BROADCAST and not cmd.robot_id:
             return
@@ -283,8 +306,11 @@ class HeadlessTwin:
             r.motor_temp = 70.0
         elif kind == "sensor_glitch":
             r.status = "fault"
+        elif kind == "geofence":
+            r.status = "fault"
+            r.speed = 0.0
         mission_id = r.mission.get("mission_id") if r.mission else None
-        if kind in ("motor_jam", "battery_drop", "stuck_terrain"):
+        if kind in ("motor_jam", "battery_drop", "stuck_terrain", "geofence"):
             r.mission = None
         await self.on_event(SimEvent(kind="fault_detected", robot_id=r.id, mission_id=mission_id, severity="ERROR",
                                      payload=detail))
@@ -343,9 +369,19 @@ class HeadlessTwin:
                 r.status = "idle"
                 await self.on_event(SimEvent(kind="charged", robot_id=r.id, payload={"battery_pct": 100.0}))
             return
-        if r.fault and r.fault.kind in ("motor_jam", "battery_drop", "stuck_terrain"):
+        if r.fault and r.fault.kind in ("motor_jam", "battery_drop", "stuck_terrain", "geofence"):
             r.speed = 0.0
             return
+        if self.estop:
+            r.speed = 0.0
+            return
+        if not r.is_uav and r.fault is None:  # keep-out: a ground robot inside one stops with a geofence fault
+            from shapely.geometry import Point
+            here = Point(r.x, r.y)
+            for z in self.zones:
+                if z["kind"] == "keepout" and z["poly"].covers(here):
+                    await self._inject(r, {"fault": "geofence", "params": {"zone": z.get("name") or z["id"]}, "source": "geofence"})
+                    return
         if r.mission is None:
             r.speed = 0.0
             r.battery_pct = max(0.0, r.battery_pct - dt * idle_w / wh * 100 / 3600 * TIME_COMPRESSION)  # trickle drain
@@ -376,6 +412,12 @@ class HeadlessTwin:
         dx, dy = tx - r.x, ty - r.y
         dist = math.hypot(dx, dy)
         vmax = spec.get("max_speed", 1.0)
+        if not r.is_uav and self.zones:  # slow zones cap the speed
+            from shapely.geometry import Point
+            here = Point(r.x, r.y)
+            for z in self.zones:
+                if z["kind"] == "slow" and z.get("speed_mps") and z["poly"].covers(here):
+                    vmax = min(vmax, float(z["speed_mps"]))
         if r.fault and r.fault.kind == "sensor_glitch":
             dx += self.rng.gauss(0, 0.6)
             dy += self.rng.gauss(0, 0.6)

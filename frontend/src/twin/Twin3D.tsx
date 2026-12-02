@@ -34,6 +34,7 @@ export function Twin3D() {
   const notify = useUI((s) => s.notify)
   const fleet = useLive((s) => s.fleet)
   const bridge = useLive((s) => s.bridge)
+  const zones = useLive((s) => s.zones)
   const [mode, setMode] = useState<CamMode>('overview')
   const [style, setStyle] = useState<Style>('lowpoly')
   const [lidarOn, setLidarOn] = useState(true)
@@ -251,6 +252,28 @@ export function Twin3D() {
       el.removeChild(renderer.domElement)
     }
   }, [farm?.id, farm?.status, physics])  // eslint-disable-line react-hooks/exhaustive-deps
+
+  // keep-out (red) and slow (amber) zones as translucent prisms
+  useEffect(() => {
+    const e = engine.current
+    if (!e) return
+    const old = e.scene.getObjectByName('zones')
+    if (old) { e.scene.remove(old); disposeObject(old) }
+    const g = new THREE.Group(); g.name = 'zones'
+    for (const z of zones) {
+      if (z.xy.length < 3) continue
+      const shape = new THREE.Shape(z.xy.map(([x, y]) => new THREE.Vector2(x, y)))
+      const zc = z.xy.reduce((a, [x, y]) => a + e.groundAt(x, y), 0) / z.xy.length
+      const prism = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: z.kind === 'keepout' ? 2.5 : 1.0, bevelEnabled: false }),
+        new THREE.MeshLambertMaterial({ color: z.kind === 'keepout' ? 0xf06464 : 0xe2b44a, transparent: true, opacity: 0.28, depthWrite: false }))
+      prism.position.z = zc + 0.05
+      prism.userData.kind = 'zone'; prism.userData.label = z.name
+      const outline = new THREE.LineSegments(new THREE.EdgesGeometry(prism.geometry), new THREE.LineBasicMaterial({ color: z.kind === 'keepout' ? 0xf06464 : 0xe2b44a }))
+      outline.position.z = prism.position.z
+      g.add(prism, outline)
+    }
+    e.scene.add(g)
+  }, [zones, loaded])
 
   const pick = (id: string) => select([id], id)
   const trackedRobot = tracked ? fleet[tracked] : null

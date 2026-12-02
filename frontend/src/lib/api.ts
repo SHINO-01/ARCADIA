@@ -1,4 +1,4 @@
-import type { ChaosConfig, ChaosPreset, Farm, Incident, Infrastructure, Mission, PlanParams, Robot, SystemStatus, Validation } from './types'
+import type { AuditRow, ChaosConfig, ChaosPreset, Farm, Incident, Infrastructure, Mission, PlanParams, Robot, SystemStatus, Validation, Zone } from './types'
 
 const BASE = '/api'
 
@@ -28,6 +28,14 @@ export const api = {
   resetAll: () => req<void>('/farms', { method: 'DELETE' }),
   activate: (id: string) => post<Farm>(`/farms/${id}/activate`),
   validate: (id: string) => req<Validation>(`/farms/${id}/validate`),
+  // safety
+  zones: () => req<Zone[]>('/zones'),
+  createZone: (body: { kind: 'keepout' | 'slow'; name?: string; polygon: number[][]; speed_mps?: number }) => post<Zone>('/zones', body),
+  deleteZone: (id: string) => req<{ ok: boolean }>(`/zones/${id}`, { method: 'DELETE' }),
+  estopState: () => req<{ engaged: boolean }>('/fleet/estop'),
+  estop: () => post<{ engaged: boolean }>('/fleet/estop'),
+  estopRelease: () => post<{ engaged: boolean }>('/fleet/estop/release'),
+  audit: (limit = 100) => req<AuditRow[]>(`/audit?limit=${limit}`),
   farmStats: (id: string) => req<{ states: Record<string, number>; weeds: number; surveyed: number; avg_moisture: number }>(`/farms/${id}/stats`),
   world: (id: string) => req<unknown>(`/farms/${id}/world`),
 

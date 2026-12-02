@@ -131,6 +131,32 @@ class Anomaly(Base):
     active: Mapped[bool] = mapped_column(Boolean, default=True)
 
 
+class Zone(Base):
+    """Operator-drawn keep-out (nothing drives inside) or slow (speed cap) polygon."""
+    __tablename__ = "zones"
+
+    id: Mapped[str] = mapped_column(String(36), primary_key=True, default=_uuid)
+    farm_id: Mapped[str] = mapped_column(ForeignKey("farms.id", ondelete="CASCADE"), index=True)
+    kind: Mapped[str] = mapped_column(String(12), default="keepout")   # keepout | slow
+    name: Mapped[str] = mapped_column(String(64), default="")
+    polygon: Mapped[list] = mapped_column(JSONType)                     # [[lng, lat], ...] closed ring
+    speed_mps: Mapped[float | None] = mapped_column(Float, nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class AuditLog(Base):
+    """Who did what, when: every state-changing API call."""
+    __tablename__ = "audit_log"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    ts: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)
+    actor: Mapped[str] = mapped_column(String(80), index=True)
+    action: Mapped[str] = mapped_column(String(160))
+    target: Mapped[str | None] = mapped_column(String(80), nullable=True)
+    detail: Mapped[dict] = mapped_column(JSONType, default=dict)
+    ok: Mapped[bool] = mapped_column(Boolean, default=True)
+
+
 class Infrastructure(Base):
     __tablename__ = "infrastructure"
 

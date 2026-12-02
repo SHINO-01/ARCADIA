@@ -17,6 +17,7 @@ from app.schemas import Command
 from app.services import chaos as chaos_svc
 from app.services import dispatcher, energy
 from app.services.fleet import (
+    sync_estopped,
     sync_active_farm_id, sync_dispatch_paused, sync_get_fleet, sync_publish_dashboard, sync_send_command,
     sync_update_robot,
 )
@@ -95,6 +96,8 @@ def _release_queued_missions() -> list[str]:
 @celery_app.task(name="arcadia.dispatch.mission", bind=True, max_retries=3)
 def dispatch_mission(self, mission_id: str) -> dict:
     """Send a queued mission to its robot through the bridge."""
+    if sync_estopped():
+        return {"skipped": "estop"}
     with sync_session() as s:
         m = s.get(Mission, mission_id)
         if m is None or m.status not in ("queued",):
