@@ -96,11 +96,11 @@ try {
   }
   if (want('02-operations')) await record('02-operations', async () => {   // the 3D farm with the RTS controls: select Gaia, right-click the ground
     await view('3', 5000)
-    await drag(900, 400, 760, 330, 3000)
-    await sleep(1500)
-    await page.mouse.move(640, 400); await page.mouse.wheel({ deltaY: -500 }); await sleep(2500)
+    await drag(900, 380, 780, 430, 3000)                     // orbit a little, camera kept high
+    await sleep(1000)
+    await page.mouse.move(760, 400); await page.mouse.wheel({ deltaY: -250 }); await sleep(2000)
     await clickText(gaia, 'button'); await sleep(800)
-    await page.mouse.click(700, 420, { button: 'right' }); await sleep(6000)
+    await page.mouse.click(760, 400, { button: 'right' }); await sleep(6000)
   })
   if (want('03-twin-overview')) await record('03-twin-overview', async () => {
     await view('4', 9000)
