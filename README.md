@@ -8,18 +8,42 @@ through the robots' own eyes.
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/SHINO-01/ARCADIA?quickstart=1)
 
-![The 3D twin: a low-poly farm built from a real field, with the fleet at work](docs/media/03-twin-overview.gif)
+![The farm as an RTS map: beds, rows, lanes, the fleet with its markers](docs/media/hero-operations.png)
 
-*North Field, Madera County, California: 18 ha drawn on the map, 251 crop-bed sections, five robots.
-[Full video](docs/media/03-twin-overview.mp4).*
+*North Field, Madera County, California: 16 ha drawn on the map, 477 crop-bed sections, five robots.
+Everything after the first step is this 3D view, built in the browser from the farm's own data.*
 
 ## See it work
 
+Every feature, start to finish. Each clip is a GIF; the link beside it is the full-quality video.
+
+**Getting in and setting up a farm**
+
 | | |
 |---|---|
-| ![Operations](docs/media/02-operations.gif) **The farm, live, in 3D.** Every bed carries its crop at the height the model says it has grown; the robots move on the lanes between the beds, never on the crop. Click a robot, right-click the ground, and it goes there; draw a keep-out on the ground and every route avoids it. [Video](docs/media/02-operations.mp4) | ![Drone POV](docs/media/04-twin-pov.gif) **Through the drone's eyes.** Helios, the scout drone, flying its survey over the beds. The camera sits on the drone; the buildings and trees come from the satellite image of the real field. [Video](docs/media/04-twin-pov.mp4) |
-| ![Follow and dispatch](docs/media/05-twin-follow-dispatch.gif) **Send a rover somewhere.** Gaia, the seeder, seen from behind. A click on the ground in the 3D view sends it there along the lanes. [Video](docs/media/05-twin-follow-dispatch.mp4) | ![World model](docs/media/06-world-model.gif) **What if a drought hits?** The World view: weather, soil water, crop stages and the yield forecast. In the sandbox you fast-forward whole seasons and inject droughts, heatwaves, frost, storms, pests or an irrigation failure. [Video](docs/media/06-world-model.mp4) |
-| ![Breakdown and tow](docs/media/07-chaos-recovery.gif) **When a robot breaks.** A jammed motor strands Gaia in the field. The dashboard asks the operator; on confirmation Atlas, the logistics vehicle, wakes up, drives the lanes to Gaia, winches it and tows it to the repair station. (4× speed.) [Video](docs/media/07-chaos-recovery.mp4) | ![Alerts and analytics](docs/media/08-alerts-analytics.gif) **Alerts and numbers.** Statistical anomaly alerts (drought, heatwaves, waterlogging, disease clusters, irrigation shortfalls), robot incidents, harvest totals, water balance and energy. [Video](docs/media/08-alerts-analytics.mp4) |
+| ![Sign in](docs/media/01-sign-in.gif) **Sign in.** Accounts with viewer / operator / admin roles; every action is written to the audit log with who did it. The demo account is Admin / @dm1n. [Video](docs/media/01-sign-in.mp4) | ![Farm wizard](docs/media/15-farm-wizard.gif) **Draw a field.** The only time you see a map: outline the boundary (or import a GeoJSON / KML / Shapefile), name it, and the site analysis starts: satellite imagery for roads, buildings, trees and water; real elevations to confirm it is flat farmland; ten years of weather; the soil. (2× speed.) [Video](docs/media/15-farm-wizard.mp4) |
+| ![Layout and crop](docs/media/15b-layout-and-crop.gif) **Lay it out, pick the crop.** The adaptive layout: beds, tramlines, headland and lanes round every obstacle, scored out of 100 before it goes live, shown straight away in 3D. Then every crop is simulated for a whole season on this soil and climate and ranked by yield, margin and risk. (2× speed.) [Video](docs/media/15b-layout-and-crop.mp4) | ![Farm live](docs/media/02-farm-live.gif) **Go live.** The farm runs on real time, one second per second, with the real sun; the Farm view keeps the finished wizard and the field in 3D. [Video](docs/media/02-farm-live.mp4) |
+
+**Running the farm**
+
+| | |
+|---|---|
+| ![Operations map](docs/media/03-operations-map.gif) **The map.** An RTS camera locked to the farm: drag, arrow keys or the screen edge to pan, wheel to zoom, never a horizon. Dark tilled beds, green crop rows at the crop's real spacing, tan lanes, the yard, the hedgerow. [Video](docs/media/03-operations-map.mp4) | ![RTS orders](docs/media/04-rts-orders.gif) **Give orders.** Click a unit, right-click the ground to send it there; shift+right-click lays waypoints, Patrol loops them. Ground robots only ever drive on the lanes. [Video](docs/media/04-rts-orders.mp4) |
+| ![Task on a bed](docs/media/05-task-on-bed.gif) **A task on a bed.** Arm Sow, Fertilise, Weed, Spray or Harvest and drop it on a bed section; the dispatcher plans the on-track route and the work pass. [Video](docs/media/05-task-on-bed.mp4) | ![Keep-out zone](docs/media/06-keepout-zone.gif) **Keep-out zones.** Click the corners on the ground, Enter to close. Routes go round it, the robots refuse to enter it, and a slow zone caps their speed. [Video](docs/media/06-keepout-zone.mp4) |
+| ![Emergency stop](docs/media/07-estop.gif) **Emergency stop.** One button halts every robot and blocks dispatch until it is released. [Video](docs/media/07-estop.mp4) | ![Breakdown and tow](docs/media/11-chaos-recovery.gif) **When a robot breaks.** A jammed motor strands Gaia in the field. The dashboard asks the operator; on confirmation Atlas, the logistics vehicle, wakes up, drives the lanes to Gaia, winches it and tows it to the repair station. (4× speed.) [Video](docs/media/11-chaos-recovery.mp4) |
+
+**Seeing what the robots see**
+
+| | |
+|---|---|
+| ![Cameras](docs/media/08-twin-cameras.gif) **Four cameras.** Map, top, a chase camera behind any unit, and the robot's own point of view. [Video](docs/media/08-twin-cameras.mp4) | ![LiDAR](docs/media/09-lidar.gif) **LiDAR.** The rover's scan around it, a bird's-eye panel, and every bed section, tree, building and robot detected as its own object. A real `PointCloud2` from a robot draws here in place of the simulated one. [Video](docs/media/09-lidar.mp4) |
+
+**The agronomy and the records**
+
+| | |
+|---|---|
+| ![World model](docs/media/10-world-model.gif) **What if a drought hits?** Weather, soil water, crop stages, campaigns and the yield forecast. In the sandbox you fast-forward whole seasons and inject droughts, heatwaves, frost, storms, pests or an irrigation failure; nothing there touches the real-time farm. [Video](docs/media/10-world-model.mp4) | ![Alerts, audit, users](docs/media/12-alerts-audit-users.gif) **Alerts, audit log, accounts.** Statistical anomalies, robot incidents, the chaos engine, the event feed, who did what, and (for admins) user accounts. [Video](docs/media/12-alerts-audit-users.mp4) |
+| ![Import and export](docs/media/13-import-export.gif) **Field data in and out.** Import a boundary from GeoJSON, KML or a zipped Shapefile; export the farm as GeoJSON and the as-applied record as CSV. [Video](docs/media/13-import-export.mp4) | ![Analytics](docs/media/14-analytics.gif) **Numbers.** Harvest totals, water balance, energy, fleet statistics and the season's daily records. [Video](docs/media/14-analytics.mp4) |
 
 ![Farm setup](docs/media/setup-wizard.png)
 

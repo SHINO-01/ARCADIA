@@ -62,6 +62,22 @@ const still = async (name) => { try { await alive(); await page.screenshot({ pat
 
 const view = async (key, ms = 1500) => { await page.keyboard.press(key); await sleep(ms) }
 const tidy = () => page.evaluate(() => { for (const el of document.querySelectorAll('span.mono')) if (/fps/.test(el.textContent ?? '')) el.parentElement?.classList.add('capture-hide') })
+/** Camera mode and tracked robot through the twin's toolbar (buttons by exact text), verified on the breadcrumb; the key is the fallback. */
+const cam = async (mode, ms = 1500) => {
+  const label = { o: 'Map', t: 'Top', f: 'Follow', p: 'POV' }[mode]
+  for (let i = 0; i < 3; i++) {
+    await page.evaluate((l) => { const b = [...document.querySelectorAll('button')].find((e) => e.textContent?.trim() === l); b?.click() }, label)
+    await sleep(400)
+    const ok = await page.evaluate((l) => [...document.querySelectorAll('div')].some((d) => (d.textContent ?? '').trim().startsWith(`3D twin · ${l}`)), label)
+    if (ok) break
+    await page.keyboard.press(mode); await sleep(400)
+  }
+  await sleep(ms)
+}
+const track = async (robotId, ms = 600) => {
+  await page.evaluate((id) => { const b = [...document.querySelectorAll('button')].find((e) => e.textContent?.trim() === id); b?.click() }, robotId)
+  await sleep(ms)
+}
 const clickText = async (text, tag = 'button') => {
   const ok = await page.evaluate((text, tag) => {
     const el = [...document.querySelectorAll(tag)].find((e) => e.textContent?.trim().startsWith(text))
@@ -169,7 +185,7 @@ try {
   // ---------------------------------------------------------------- 02 the farm, live, in 3D (Farm view with the finished wizard)
   if (want('02-farm-live')) await record('02-farm-live', async () => {
     await view('1', 6000); await tidy()
-    await page.keyboard.press('o'); await sleep(600)
+    await cam('o', 600)
     await drag(900, 420, 760, 340, 3500, 80)
     await sleep(800)
     await wheel(860, 420, -300, 4); await sleep(3000)
@@ -179,20 +195,20 @@ try {
   // ---------------------------------------------------------------- 03 operations map: pan, zoom, pick a unit
   if (want('03-operations-map')) await record('03-operations-map', async () => {
     await view('3', 6000); await tidy()
-    await page.keyboard.press('o'); await sleep(500)
+    await cam('o', 500)
     for (let i = 0; i < 8; i++) { await page.keyboard.press('ArrowUp'); await sleep(120) }
     await sleep(800)
     await wheel(860, 420, -300, 5); await sleep(1500)
-    await clickText(gaia, 'button'); await sleep(2500)
+    await track(gaia, 2500)
     await wheel(860, 420, 300, 3); await sleep(2000)
   })
 
   // ---------------------------------------------------------------- 04 RTS orders: right-click to move, shift+right-click waypoints, Patrol
   if (want('04-rts-orders')) await record('04-rts-orders', async () => {
     await view('3', 5000); await tidy()
-    await clickText(gaia, 'button'); await sleep(1200)
-    await page.keyboard.press('f'); await sleep(2500)
-    await page.keyboard.press('o'); await sleep(1500)
+    await track(gaia, 1200)
+    await cam('f', 2500)
+    await cam('o', 1500)
     await page.mouse.click(760, 330, { button: 'right' }); await sleep(3500)
     await page.keyboard.down('Shift')
     await page.mouse.click(700, 420, { button: 'right' }); await sleep(700)
@@ -205,9 +221,9 @@ try {
   // ---------------------------------------------------------------- 05 a task on a bed: Sow -> click a bed section
   if (want('05-task-on-bed')) await record('05-task-on-bed', async () => {
     await view('3', 5000); await tidy()
-    await page.keyboard.press('o'); await sleep(800)
+    await cam('o', 800)
     await wheel(860, 420, -300, 3); await sleep(1200)                         // close enough that a bed is an easy target
-    await clickText(gaia, 'button'); await sleep(1200)
+    await track(gaia, 1200)
     await waitText('Sow', 'button', 15000).catch(() => {})
     await clickText('Sow', 'button'); await sleep(1500)
     let target = [760, 330]
@@ -217,18 +233,18 @@ try {
       if (hover) { target = [x, y]; break }
     }
     await page.mouse.click(target[0], target[1]); await sleep(3500)         // the dispatch beacon drops on the section
-    await page.keyboard.press('f'); await sleep(6000)                         // Gaia sets off along the lanes
+    await cam('f', 6000)                         // Gaia sets off along the lanes
   })
 
   // ---------------------------------------------------------------- 06 keep-out zone drawn on the ground
   if (want('06-keepout-zone')) await record('06-keepout-zone', async () => {
     await view('3', 5000); await tidy()
-    await page.keyboard.press('o'); await sleep(800)
+    await cam('o', 800)
     await clickText('Zones', 'button'); await sleep(900)
     await clickText('Draw keep-out', 'button'); await sleep(900)
     for (const [x, y] of [[640, 300], [860, 300], [860, 470], [640, 470]]) { await page.mouse.click(x, y); await sleep(700) }
     await page.keyboard.press('Enter'); await sleep(3500)
-    await clickText(gaia, 'button'); await sleep(600)
+    await track(gaia, 600)
     await page.mouse.click(1000, 380, { button: 'right' }); await sleep(4000)   // the route goes round it
   })
   for (const z of await api('GET', '/zones')) await api('DELETE', `/zones/${z.id}`).catch(() => {})
@@ -244,20 +260,20 @@ try {
   // ---------------------------------------------------------------- 08 twin cameras: map, top, follow, POV
   if (want('08-twin-cameras')) await record('08-twin-cameras', async () => {
     await view('4', 6000); await tidy()
-    await page.keyboard.press('o'); await sleep(2500)
-    await page.keyboard.press('t'); await sleep(2500)
-    await clickText(helios, 'button'); await sleep(400)
-    await page.keyboard.press('f'); await sleep(3500)
-    await page.keyboard.press('p'); await sleep(4000)
+    await cam('o', 2500)
+    await cam('t', 2500)
+    await track(helios, 400)
+    await cam('f', 3500)
+    await cam('p', 4000)
   })
-  if (want('08-twin-cameras')) { await page.keyboard.press('o'); await sleep(1500); await still('hero-twin') }
+  if (want('08-twin-cameras')) { await cam('o', 1500); await still('hero-twin') }
 
   // ---------------------------------------------------------------- 09 LiDAR: the rover's scan, bird's-eye panel, per-object detections
   if (want('09-lidar')) await record('09-lidar', async () => {
     await view('4', 5000); await tidy()
-    await clickText(gaia, 'button'); await sleep(400)
-    await page.keyboard.press('f'); await sleep(5000)
-    await page.keyboard.press('p'); await sleep(5000)
+    await track(gaia, 400)
+    await cam('f', 5000)
+    await cam('p', 5000)
   })
 
   // ---------------------------------------------------------------- 10 world model + sandbox scenario
@@ -283,14 +299,14 @@ try {
       if (g && g0 && Math.hypot(g.x - g0.x, g.y - g0.y) > 40) break
       await sleep(3000)
     }
-    await clickText(gaia, 'button'); await sleep(500); await page.keyboard.press('f'); await sleep(2500)
+    await track(gaia, 500); await cam('f', 2500)
     await record('11-chaos-recovery', async () => {
       await tidy(); await sleep(1500)
       await api('POST', '/chaos/inject', { robot_id: gaia, kind: 'motor_jam' }); await sleep(5000)
       await clickText('Dispatch tow', 'button'); await sleep(4000)
       await view('4', 6000); await tidy()
-      await clickText(atlas, 'button'); await sleep(300)
-      await page.keyboard.press('f'); await sleep(80000)
+      await track(atlas, 300)
+      await cam('f', 80000)
     }, { speed: 4, maxGif: 24 })
     await healFleet()
   }
@@ -339,16 +355,23 @@ try {
       await page.click('input.field', { clickCount: 3 }); await page.type('input.field', 'East Field', { delay: 60 }); await sleep(600)
       await clickText('Create farm and analyse', 'button'); await sleep(14000)   // site analysis starts: imagery, terrain, climate, soil
     }, { speed: 2 })
-    await waitText('Optimise layout', 'button', 420000)
-    await record('15b-layout-and-crop', async () => {
-      await sleep(1000); await clickText('Optimise layout', 'button')
-      await waitText('Re-optimise layout', 'button', 480000); await sleep(4000)   // the planned field appears in 3D
-      await drag(640, 650, 640, 420, 1500); await sleep(2500)
-      await waitText('Processing tomato', 'span', 120000).catch(() => {}); await sleep(3000)
-    }, { speed: 2, maxGif: 16 })
-    const mine = (await api('GET', '/farms')).find((f) => f.name === 'East Field' && f.status !== 'active')
-    if (mine) await api('DELETE', `/farms/${mine.id}`).catch(() => {})
-    await page.select('select', live.id); await sleep(1500)
+    await waitText('Optimise layout', 'button', 420000).catch(() => {})
+  }
+  if (want('15-farm-wizard') || want('15b-layout-and-crop')) {   // the second half: the layout appears in 3D, then the crop ranking
+    const east = (await api('GET', '/farms')).find((f) => f.name === 'East Field' && f.status !== 'active')
+    if (east) {
+      await view('1', 1500)
+      await page.select('select', east.id); await sleep(2500)
+      await record('15b-layout-and-crop', async () => {
+        await sleep(1500)
+        await api('POST', `/farms/${east.id}/plan`, {})                       // the wizard's Optimise layout button
+        await page.select('select', east.id); await sleep(6000)              // the planned field in 3D
+        await drag(760, 650, 760, 420, 2500); await sleep(2500)
+        await waitText('Processing tomato', 'span', 180000).catch(() => {}); await sleep(3000)   // the Monte Carlo crop ranking
+      }, { speed: 2, maxGif: 16 })
+      await api('DELETE', `/farms/${east.id}`).catch(() => {})
+      await page.select('select', live.id); await sleep(1500)
+    } else console.warn('  (no East Field to lay out)')
   }
 
   if (want('03-operations-map')) { await view('3', 2500); await tidy(); await still('hero-operations') }
