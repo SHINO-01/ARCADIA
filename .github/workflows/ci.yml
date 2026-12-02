@@ -47,8 +47,8 @@ jobs:
       - uses: actions/checkout@v4
       - name: Syntax-check the Python controllers and the launch file
         run: |
-          python3 -m py_compile robotics/ros2_ws/src/arcadia_sim/arcadia_sim/*.py robotics/ros2_ws/src/arcadia_bringup/launch/arcadia.launch.py
+          python3 -m py_compile robotics/ros2_ws/src/arcadia_sim/arcadia_sim/*.py robotics/ros2_ws/src/arcadia_robot_adapter/arcadia_robot_adapter/*.py robotics/ros2_ws/src/arcadia_bringup/launch/*.py
       - name: Build the message package
         run: |
           . /opt/ros/jazzy/setup.sh
-          cd robotics/ros2_ws && colcon build --packages-select arcadia_msgs --event-handlers console_cohesion+
+          cd robotics/ros2_ws && colcon build --packages-select arcadia_msgs arcadia_robot_adapter --event-handlers console_cohesion+

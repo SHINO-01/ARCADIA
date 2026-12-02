@@ -88,8 +88,10 @@ wheel, read [docs/ENGINEERING.md](docs/ENGINEERING.md); its animated system diag
 
 ## Honest limits
 
-* It is a simulation. No physical robot has run on this code; the command protocol is designed so one
-  could.
+* It is a simulation. No physical robot has run on this code. The robot-side contract is on standard
+  ROS 2 interfaces (`nav_msgs/Path`, `PoseStamped` goals, `Bool` e-stop, `Odometry` / `NavSatFix` /
+  `BatteryState` in) through `arcadia_robot_adapter`; [docs/INTEGRATION.md](docs/INTEGRATION.md) is
+  the vendor guide.
 * Perception is mocked: the drone "sees" a bed when it flies over it, and the measurements are the
   model's truth plus sensor noise. There is no image recognition.
 * The 3D models are low-poly Poly Pizza assets (`node frontend/scripts/fetch_models.mjs` with a free

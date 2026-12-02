@@ -844,6 +844,19 @@ Redis carries **live** state; Postgres keeps **durable** state. Celery uses Redi
 
 ---
 
+### 13.1 Real robots
+
+`robotics/ros2_ws/src/arcadia_robot_adapter/standard_bridge.py` is the robot side of the contract
+on standard interfaces: it consumes `/arcadia/command` and publishes the mission as
+`nav_msgs/Path` plus successive `geometry_msgs/PoseStamped` goals, a latched `std_msgs/Bool`
+e-stop and the keep-out polygons; it reads `nav_msgs/Odometry` or `sensor_msgs/NavSatFix`
+(converted with the farm origin from `world_load`), `sensor_msgs/BatteryState` and
+`/diagnostics`, and publishes `arcadia_msgs/State`, `Battery` and `Event` so `telemetry_throttle`
+and the backend are unchanged. `arcadia_bringup/launch/real_robot.launch.py` starts it with the
+throttle, rosbridge and the world fetcher. The vendor guide is `docs/INTEGRATION.md`.
+
+---
+
 ## 14. Deployment and operations
 
 * **Compose** (`docker-compose.yml`, project name `arcadia`): `caddy`, `api`, `worker`, `beat`, `web`,
