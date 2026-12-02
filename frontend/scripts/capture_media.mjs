@@ -54,7 +54,7 @@ const openPage = async () => {
   await page.goto(BASE, { waitUntil: 'networkidle2' })
   await sleep(2500)
   await page.addStyleTag({ content: '.capture-hide{display:none!important}' }).catch(() => {})
-  await clickText('Later', 'button').catch(() => {})                 // an incident modal left over from before
+  await page.evaluate(() => { const b = [...document.querySelectorAll('button')].find((e) => e.textContent?.trim() === 'Later'); b?.click() }).catch(() => {})   // an incident modal left over from before
 }
 await openPage()
 const alive = async () => { if (!page || page.isClosed()) { console.warn('  (tab gone: reopening)'); await openPage() } }
@@ -94,11 +94,13 @@ const record = async (name, fn, { speed = 1, maxGif = 12 } = {}) => {
     await openPage()
     return
   }
-  await rec.stop()
+  try { await rec.stop() } catch { /* tab gone */ }
   const pts = speed === 1 ? '' : `setpts=${1 / speed}*PTS,`
-  execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', webm, '-t', String(maxGif), '-vf', `${pts}fps=12,scale=720:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=160[p];[s1][p]paletteuse=dither=bayer:bayer_scale=4`, `${OUT}${name}.gif`])
-  execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', webm, '-vf', `${pts}fps=30,scale=1280:-2`, '-c:v', 'libx264', '-preset', 'slow', '-crf', '26', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', `${OUT}${name}.mp4`])
-  rmSync(webm)
+  try {
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', webm, '-t', String(maxGif), '-vf', `${pts}fps=12,scale=720:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=160[p];[s1][p]paletteuse=dither=bayer:bayer_scale=4`, `${OUT}${name}.gif`])
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', webm, '-vf', `${pts}fps=30,scale=1280:-2`, '-c:v', 'libx264', '-preset', 'slow', '-crf', '26', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', `${OUT}${name}.mp4`])
+  } catch (e) { console.warn(`  (${name}: recording unusable, the tab probably crashed: ${String(e.message).split('\n')[0]})`); await openPage() }
+  rmSync(webm, { force: true })
 }
 
 // ------------------------------------------------------------------ scene preparation
@@ -203,12 +205,14 @@ try {
   // ---------------------------------------------------------------- 05 a task on a bed: Sow -> click a bed section
   if (want('05-task-on-bed')) await record('05-task-on-bed', async () => {
     await view('3', 5000); await tidy()
-    await clickText(gaia, 'button'); await sleep(1000)
-    await clickText('Stop', 'button'); await sleep(800)
-    await clickText('Sow', 'button'); await sleep(1200)
-    await page.mouse.move(820, 300); await sleep(800)
-    await page.mouse.click(820, 300); await sleep(4000)
-    await page.keyboard.press('f'); await sleep(4500)
+    await page.keyboard.press('o'); await sleep(800)
+    await wheel(860, 420, -300, 3); await sleep(1200)                         // close enough that a bed is an easy target
+    await clickText(gaia, 'button'); await sleep(1200)
+    await waitText('Sow', 'button', 15000).catch(() => {})
+    await clickText('Sow', 'button'); await sleep(1500)
+    await page.mouse.move(760, 330); await sleep(900)
+    await page.mouse.click(760, 330); await sleep(3500)                      // the dispatch beacon drops on the section
+    await page.keyboard.press('f'); await sleep(6000)                         // Gaia sets off along the lanes
   })
 
   // ---------------------------------------------------------------- 06 keep-out zone drawn on the ground
@@ -265,8 +269,16 @@ try {
   if (want('11-chaos-recovery')) {
     const w = await api('GET', '/world/active')
     const mid = w.sections[Math.floor(w.sections.length / 2)]
+    await api('POST', `/fleet/${gaia}/stop`).catch(() => {})
+    const g0 = (await api('GET', '/fleet')).find((r) => r.id === gaia)
     await api('POST', `/fleet/${gaia}/route`, { waypoints: [{ lat: mid.lat, lng: mid.lng }], loop: false, kind: 'goto', note: 'media' })
-    await view('3', 1000); await sleep(40000)
+    await view('3', 1000)
+    for (let t = 0; t < 30; t++) {   // wait until Gaia is well out in the field before breaking it
+      const g = (await api('GET', '/fleet')).find((r) => r.id === gaia)
+      if (g && g0 && Math.hypot(g.x - g0.x, g.y - g0.y) > 40) break
+      await sleep(3000)
+    }
+    await clickText(gaia, 'button'); await sleep(500); await page.keyboard.press('f'); await sleep(2500)
     await record('11-chaos-recovery', async () => {
       await tidy(); await sleep(1500)
       await api('POST', '/chaos/inject', { robot_id: gaia, kind: 'motor_jam' }); await sleep(5000)

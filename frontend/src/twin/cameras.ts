@@ -30,6 +30,9 @@ export class CameraRig {
   private span = 300
   private bounds: Bounds = { minX: -150, maxX: 150, minY: -150, maxY: 150 }
   private edge = new THREE.Vector2()             // edge-scroll push (-1..1 per axis), set from the pointer
+  private lookSmooth = new THREE.Vector3()       // low-passed look-at for the chase and POV cameras (no shake from 10 Hz pose samples)
+  private povSmooth = new THREE.Vector3()
+  private settled = false
 
   constructor(dom: HTMLElement, aspect: number) {
     this.camera = new THREE.PerspectiveCamera(FOV_MAP, aspect, 0.3, 4000)
@@ -71,6 +74,7 @@ export class CameraRig {
   top() { this.mode = 'top'; this.controls.maxDistance = this.span * 0.7; this.place(TOP_TILT, this.span * 0.62) }      // Top means the whole field
 
   setMode(mode: CamMode) {
+    this.settled = false
     if (mode === 'overview') this.overview()
     else if (mode === 'top') this.top()
     else { this.mode = mode; this.controls.enabled = false; this.camera.fov = mode === 'pov' ? 75 : 55; this.camera.updateProjectionMatrix() }
@@ -117,20 +121,26 @@ export class CameraRig {
     }
     _fwd.set(Math.cos(pose.heading), Math.sin(pose.heading), 0)
     _target.set(pose.x, pose.y, pose.z)
+    // the pose is interpolated between 10 Hz telemetry samples and the heading twitches between them:
+    // both cameras follow a low-passed position and look-at instead of the raw pose
     if (this.mode === 'follow') {   // high chase camera: mostly ground in frame, the robot in the lower third
       const back = pose.z > 2 ? 11 : 7, up = pose.z > 2 ? 7 : 4
       _want.copy(_target).addScaledVector(_fwd, -back).add(new THREE.Vector3(0, 0, up))
-      const k = 1 - Math.exp(-dt * 4)
-      this.camera.position.lerp(_want, k)
       _look.copy(_target).addScaledVector(_fwd, 1.5).setZ(pose.z + 0.5)
-      this.camera.lookAt(_look)
+      if (!this.settled) { this.camera.position.copy(_want); this.lookSmooth.copy(_look); this.settled = true }
+      this.camera.position.lerp(_want, 1 - Math.exp(-dt * 4))
+      this.lookSmooth.lerp(_look, 1 - Math.exp(-dt * 5))
+      this.camera.lookAt(this.lookSmooth)
     } else {
       const off = cam?.offset ?? new THREE.Vector3(0.6, 0, 1.2), pitch = (cam?.pitch ?? -0.3) - 0.12
       // offset in the robot frame -> world
       _want.set(pose.x + off.x * _fwd.x - off.y * _fwd.y, pose.y + off.x * _fwd.y + off.y * _fwd.x, pose.z + off.z)
-      this.camera.position.copy(_want)
       _look.copy(_want).addScaledVector(_fwd, 10 * Math.cos(pitch)).add(new THREE.Vector3(0, 0, 10 * Math.sin(pitch)))
-      this.camera.lookAt(_look)
+      if (!this.settled) { this.povSmooth.copy(_want); this.lookSmooth.copy(_look); this.settled = true }
+      this.povSmooth.lerp(_want, 1 - Math.exp(-dt * 10))        // position tracks closely (no lag on the robot's motion)...
+      this.lookSmooth.lerp(_look, 1 - Math.exp(-dt * 4))        // ...the view direction more slowly (no heading twitch)
+      this.camera.position.copy(this.povSmooth)
+      this.camera.lookAt(this.lookSmooth)
     }
   }
 

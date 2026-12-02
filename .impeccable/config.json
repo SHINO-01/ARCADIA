@@ -1,0 +1,17 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "frontend/src/views/WorldView.tsx"
+        ],
+        "createdAt": "2026-12-02T19:03:34.844Z",
+        "reason": "Claude: the border-l-2 on anomaly cards is the severity rail (critical red / warning amber) used for alert state across the dashboard; untouched this session (last change b103647)"
+      }
+    ]
+  }
+}
