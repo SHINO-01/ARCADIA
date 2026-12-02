@@ -11,6 +11,9 @@ trip, and are broadcast to the robots as a `zones` command whenever they change.
 from __future__ import annotations
 
 import json
+import logging
+
+from redis.exceptions import RedisError
 
 from shapely.geometry import Polygon
 from sqlalchemy import select
@@ -21,6 +24,9 @@ from app.models import Farm, Zone
 from app.schemas import Command
 from app.services import fleet
 from app.services.geo import Origin
+
+
+log = logging.getLogger("arcadia.zones")
 
 
 def zone_dict(z: Zone, origin: Origin) -> dict:
@@ -41,7 +47,13 @@ async def publish(farm: Farm) -> list[dict]:
 
 
 def sync_zones(farm_id: str) -> list[dict]:
-    raw = get_sync_redis().get(KEY_ZONES.format(farm_id=farm_id))
+    """Zones from the Redis cache; none when Redis is unreachable (routing then uses the full network,
+    the API/robots still enforce keep-outs when they can) - keeps planning usable in tests and outages."""
+    try:
+        raw = get_sync_redis().get(KEY_ZONES.format(farm_id=farm_id))
+    except RedisError as e:
+        log.warning("zones cache unavailable (%s): routing without keep-outs", e)
+        return []
     return json.loads(raw) if raw else []
 
 
