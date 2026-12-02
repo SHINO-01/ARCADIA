@@ -52,15 +52,16 @@ and the dashboard switches to it automatically.
 ## Try it
 
 **Live demo:** <https://arcadia-jjjrx6rwr449hprq-8080.app.github.dev> — sign in with **Admin** /
-**@dm1n**. It runs in a GitHub Codespace, so it may be asleep when you arrive; if the page does not
-load, press the Codespaces badge above and GitHub builds you a private copy in a few minutes (free
-account, about 120 core-hours a month; it stops after 30 minutes idle). Every copy seeds the same
-demo farm and uses the same demo sign-in.
+**@dm1n**. It runs in a GitHub Codespace, which stops after 30 minutes idle and only forwards its
+port while someone has it open; if the page does not load, press the Codespaces badge above and
+GitHub builds you a private copy in a few minutes (free account, about 120 core-hours a month).
+Every copy seeds the same demo farm and uses the same demo sign-in.
 
 **Share your own live copy:** make the Codespace port public (`gh codespace ports visibility
 8080:public -c <name>`, or the Ports panel in VS Code) and send the link; the sign-in is on by
-default. Codespaces re-forwards the port as *private* after the containers restart, so re-run that
-command after a rebuild or a stop/start. On your own machine `setup.sh --demo --tunnel` gives a free public https address instead.
+default. After an idle stop, open the Codespace once (browser or VS Code) so it forwards the port
+again, then re-run that command: the visibility falls back to *private* on every restart. For a link
+that stays up, run the stack on a small VPS (`docs/HOSTING.md`) or locally with `--tunnel`. On your own machine `setup.sh --demo --tunnel` gives a free public https address instead.
 Change the demo password in **Alerts → Users** before sharing anything real.
 
 **On your own machine** (Docker; Linux, macOS or Windows):
