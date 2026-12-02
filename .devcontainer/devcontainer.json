@@ -6,9 +6,9 @@
     "ghcr.io/devcontainers/features/sshd:1": {}
   },
   "hostRequirements": { "cpus": 4, "memory": "16gb", "storage": "32gb" },
-  "onCreateCommand": "sudo sysctl -w net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0",
+  "onCreateCommand": "sudo sysctl -w net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0; sudo iptables-legacy -P FORWARD ACCEPT || true",
   "postCreateCommand": "./setup.sh --cloud --demo --yes",
-  "postStartCommand": "sudo sysctl -w net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0; docker compose up -d",
+  "postStartCommand": "sudo sysctl -w net.bridge.bridge-nf-call-iptables=0 net.bridge.bridge-nf-call-ip6tables=0; sudo iptables-legacy -P FORWARD ACCEPT || true; docker compose up -d",
   "forwardPorts": [8080],
   "portsAttributes": { "8080": { "label": "ARCADIA dashboard", "onAutoForward": "openBrowser", "protocol": "http" } },
   "customizations": {
