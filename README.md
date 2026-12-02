@@ -84,7 +84,7 @@ physics simulator. The full operator's guide is in [docs/SETUP.md](docs/SETUP.md
 | **Fleet** | Helios (scout drone), Gaia (seeder), Aegis (crop care), Ceres (harvester), Atlas (logistics and towing). Robots only ever drive on the lanes; harvest is the one pass down a bed. Two robots active at a time on a laptop. |
 | **Dashboard** | React. The satellite map for drawing the field, then the 3D farm for everything else: RTS-style unit control, keep-out and slow zones drawn on the ground, Poly Pizza models for crops, trees, buildings, yard and robots, overview / top / follow / robot POV cameras with a simulated LiDAR, world model, alerts, analytics. |
 | **Field data** | Boundaries in from GeoJSON, KML/KMZ or zipped Shapefiles; the farm out as GeoJSON and the as-applied record as CSV. |
-| **Safety and identity** | Fleet emergency stop, keep-out zones that routing and the robots themselves respect, slow zones, an audit log of every action with who did it, and sign-in with viewer / operator / admin roles (`setup.sh --auth`). |
+| **Safety and identity** | Fleet emergency stop, keep-out zones that routing and the robots themselves respect, slow zones, an audit log of every action with who did it, and a sign-in with viewer / operator / admin roles (on by default; demo account Admin / @dm1n). |
 | **Simulators** | Webots + ROS 2 (physics, native) or the built-in headless twin (anywhere, including Codespaces). Same commands, telemetry and events for both. |
 | **Chaos engine** | Random motor jams, battery collapses, GPS glitches, network drops and bogging down in mud, to exercise the recovery procedures. |
 | **Backend** | FastAPI, Celery, Redis, PostgreSQL + TimescaleDB, Caddy, all in Docker Compose. |

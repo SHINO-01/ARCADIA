@@ -154,7 +154,7 @@ cd frontend && npm run dev        # Vite :5173 proxies /api and /ws to :8000
      **Back to real-time**. What-if scenarios (drought, heatwave, frost, storm, pests, irrigation failure)
      run only here. Nothing done in the sandbox changes the real-time farm.
 4. **Command robots.** Robots work the campaign queues on their own. To take over, select a unit on the
-   Operations map and use the command bar (keys and rules under *RTS unit control* below). Faults raise an
+   3D Operations view and use the command bar (keys and rules under *RTS unit control* below). Faults raise an
    incident; a tow is dispatched only after you confirm it in the maintenance dialog.
 5. **Safety.** **E-STOP** in the status bar halts every robot and blocks dispatch until released. In
    Operations, the **Zones** panel draws keep-out and slow zones on the ground of the 3D farm (click the
