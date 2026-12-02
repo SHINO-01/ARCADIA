@@ -38,3 +38,6 @@ logs/
 .idea/
 .vscode/
 .run/
+
+# database backups (scripts/backup.sh)
+backups/
