@@ -1,7 +1,10 @@
 {
   "name": "ARCADIA",
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu",
-  "features": { "ghcr.io/devcontainers/features/docker-in-docker:2": { "moby": false } },
+  "features": {
+    "ghcr.io/devcontainers/features/docker-in-docker:2": { "moby": false },
+    "ghcr.io/devcontainers/features/sshd:1": {}
+  },
   "hostRequirements": { "cpus": 4, "memory": "16gb", "storage": "32gb" },
   "postCreateCommand": "./setup.sh --cloud --demo --yes",
   "postStartCommand": "docker compose up -d",
