@@ -55,8 +55,8 @@ class Settings(BaseSettings):
     # the admin password creates the first admin account on start-up (setup.sh generates both)
     auth_required: bool = False
     secret_key: str = "change-me-arcadia-dev-secret"
-    admin_user: str = "admin"
-    admin_password: str = ""
+    admin_user: str = "Admin"          # the demo sign-in; change the password in Alerts -> Users once live
+    admin_password: str = "@dm1n"
 
     @property
     def broker(self) -> str:

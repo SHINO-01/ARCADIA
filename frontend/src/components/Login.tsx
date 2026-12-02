@@ -27,7 +27,7 @@ export function Login({ onLogin }: { onLogin: (user: SessionUser) => void }) {
         </label>
         {error && <p className="text-xs text-alert" role="alert">{error}</p>}
         <button className="btn btn-solid w-full" disabled={busy || !username || !password}>{busy ? <Loader2 size={13} className="animate-spin" /> : <KeyRound size={13} />}Sign in</button>
-        <p className="text-[11px] text-fg-3">The first admin account and its password are written to <span className="mono">.env</span> by <span className="mono">setup.sh</span> (ARCADIA_ADMIN_PASSWORD).</p>
+        <p className="text-[11px] text-fg-3">Demo sign-in: <span className="mono">Admin</span> / <span className="mono">@dm1n</span> (ARCADIA_ADMIN_USER / ARCADIA_ADMIN_PASSWORD in <span className="mono">.env</span>; add accounts in Alerts → Users).</p>
       </form>
     </div>
   )

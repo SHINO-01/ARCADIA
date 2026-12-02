@@ -3,6 +3,7 @@
  * GIF + MP4 pairs into docs/media/. Needs a live farm, puppeteer-core (frontend devDependency) and ffmpeg.
  *
  *   cd frontend && ARCADIA_URL=http://localhost:8081 node scripts/capture_media.mjs [clip ...]
+ * Signs in with ARCADIA_USER / ARCADIA_PASSWORD (default: the demo account Admin / @dm1n).
  */
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, rmSync } from 'node:fs'
@@ -15,10 +16,18 @@ const OUT = fileURLToPath(new URL('../../docs/media/', import.meta.url))
 const W = 1280, H = 740
 mkdirSync(OUT, { recursive: true })
 
+let cookie = ''
 const api = async (method, path, body) => {
-  const r = await fetch(`${BASE}/api${path}`, { method, headers: { 'content-type': 'application/json' }, body: body ? JSON.stringify(body) : undefined })
+  const r = await fetch(`${BASE}/api${path}`, { method, headers: { 'content-type': 'application/json', ...(cookie ? { cookie } : {}) }, body: body ? JSON.stringify(body) : undefined })
   if (!r.ok) throw new Error(`${method} ${path}: ${r.status} ${await r.text()}`)
   return r.json()
+}
+// sign in (the dashboard requires it by default) and hand the session cookie to the page too
+{
+  const r = await fetch(`${BASE}/api/auth/login`, { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ username: process.env.ARCADIA_USER ?? 'Admin', password: process.env.ARCADIA_PASSWORD ?? '@dm1n' }) })
+  if (r.ok) cookie = (r.headers.get('set-cookie') ?? '').split(';')[0]
+  else if (r.status !== 404) throw new Error(`login failed: ${r.status} ${await r.text()}`)
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
@@ -29,6 +38,7 @@ const browser = await puppeteer.launch({
 })
 const page = (await browser.pages())[0] ?? (await browser.newPage())
 await page.setViewport({ width: W, height: H })
+if (cookie) { const [name, value] = cookie.split('='); await page.setCookie({ name, value, url: BASE }) }
 await page.goto(BASE, { waitUntil: 'networkidle2' })
 await sleep(2500)
 
@@ -71,11 +81,13 @@ try {
     await view('1', 2500)
     await page.screenshot({ path: `${OUT}setup-wizard.png` })
   }
-  if (want('02-operations-map')) await record('02-operations-map', async () => {
-    await view('3', 3000)
+  if (want('02-operations')) await record('02-operations', async () => {   // the 3D farm with the RTS controls: select Gaia, right-click the ground
+    await view('3', 5000)
     await drag(900, 400, 760, 330, 3000)
-    await sleep(2500)
-    await page.mouse.move(640, 400); await page.mouse.wheel({ deltaY: -400 }); await sleep(3500)
+    await sleep(1500)
+    await page.mouse.move(640, 400); await page.mouse.wheel({ deltaY: -500 }); await sleep(2500)
+    await clickText(gaia, 'button'); await sleep(800)
+    await page.mouse.click(700, 420, { button: 'right' }); await sleep(6000)
   })
   if (want('03-twin-overview')) await record('03-twin-overview', async () => {
     await view('4', 9000)

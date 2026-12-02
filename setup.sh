@@ -18,7 +18,7 @@
 #   --tunnel            publish the dashboard through a free Cloudflare quick tunnel (random https URL)
 #   --tunnel-token TOK  publish through your own named Cloudflare tunnel (your domain)
 #   --demo              create, analyse, plan and activate a demo farm
-#   --auth              require a login (an admin account is created; its password is printed once)
+#   --no-auth           open dashboard without a sign-in (default: sign-in required, demo account Admin / @dm1n)
 #   --port N            dashboard port (default 8080, or the next free one)
 #   --dir DIR           clone target when run outside the repository (default ./ARCADIA)
 #   --branch B          git branch to clone (default main)
@@ -27,7 +27,7 @@
 set -euo pipefail
 
 REPO_URL="${ARCADIA_REPO:-https://github.com/SHINO-01/ARCADIA.git}"
-BRANCH=main; DIR=ARCADIA; PROJECT=""; PORT=""; FULL=0; AGENT=0; AUTH=0; CLOUD=0; TUNNEL=0; TOKEN=""; DEMO=0; YES=0
+BRANCH=main; DIR=ARCADIA; PROJECT=""; PORT=""; FULL=0; AGENT=0; AUTH=1; CLOUD=0; TUNNEL=0; TOKEN=""; DEMO=0; YES=0
 while [[ $# -gt 0 ]]; do
   case "$1" in
     --full) FULL=1 ;;
@@ -36,7 +36,7 @@ while [[ $# -gt 0 ]]; do
     --tunnel) TUNNEL=1 ;;
     --tunnel-token) TOKEN="${2:?--tunnel-token needs a token}"; shift ;;
     --demo) DEMO=1 ;;
-    --auth) AUTH=1 ;;
+    --no-auth) AUTH=0 ;;
     --port) PORT="${2:?--port needs a number}"; shift ;;
     --dir) DIR="${2:?--dir needs a path}"; shift ;;
     --branch) BRANCH="${2:?--branch needs a name}"; shift ;;
@@ -109,8 +109,9 @@ if [[ ! -f .env ]]; then
   setenv POSTGRES_PASSWORD "$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 fi
 grep -q "^ARCADIA_SECRET_KEY=" .env || setenv ARCADIA_SECRET_KEY "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-grep -q "^ARCADIA_ADMIN_PASSWORD=" .env || setenv ARCADIA_ADMIN_PASSWORD "$(head -c 12 /dev/urandom | od -An -tx1 | tr -d ' \n')"
-[[ $AUTH -eq 1 ]] && setenv ARCADIA_AUTH_REQUIRED true
+grep -q "^ARCADIA_ADMIN_USER=" .env || setenv ARCADIA_ADMIN_USER Admin
+grep -q "^ARCADIA_ADMIN_PASSWORD=" .env || setenv ARCADIA_ADMIN_PASSWORD '@dm1n'
+setenv ARCADIA_AUTH_REQUIRED $([[ $AUTH -eq 1 ]] && echo true || echo false)
 # shellcheck disable=SC1091
 set -a; source ./.env; set +a
 running=$("${DOCKER[@]}" compose ps -q caddy 2>/dev/null || true)
@@ -183,7 +184,7 @@ echo "    dashboard   ${B}${URL}${N}"
 [[ -n "$PUBLIC" ]] && echo "    public      ${B}${PUBLIC}${N}   (Cloudflare quick tunnel, changes on restart)"
 [[ -n "$TOKEN" ]] && echo "    public      your Cloudflare tunnel hostname"
 echo "    API docs    ${URL}/api/docs"
-if [[ $AUTH -eq 1 ]]; then echo "    login       admin / $(sed -n 's/^ARCADIA_ADMIN_PASSWORD=//p' .env)   (change it in the dashboard; stored in .env)"; fi
+if [[ $AUTH -eq 1 ]]; then echo "    sign-in     $(sed -n 's/^ARCADIA_ADMIN_USER=//p' .env) / $(sed -n 's/^ARCADIA_ADMIN_PASSWORD=//p' .env)   (the demo account; add real accounts in Alerts -> Users)"; fi
 if [[ $FULL -eq 1 && $AGENT -eq 1 ]] && systemctl --user is-active --quiet arcadia-sim 2>/dev/null; then
   echo "    simulator   starts with the stack (sim agent); logs: make sim-agent-logs"
 elif [[ $FULL -eq 1 ]]; then echo "    simulator   cd $ROOT && make sim      (Webots + ROS 2; the dashboard switches to it)"

@@ -17,7 +17,7 @@ through the robots' own eyes.
 
 | | |
 |---|---|
-| ![Operations map](docs/media/02-operations-map.gif) **The live map.** Every bed section is coloured by what is growing in it; the robots move on the lanes between the beds, never on the crop. Click a robot, right-click the ground, and it goes there. [Video](docs/media/02-operations-map.mp4) | ![Drone POV](docs/media/04-twin-pov.gif) **Through the drone's eyes.** Helios, the scout drone, flying its survey over the beds. The camera sits on the drone; the buildings and trees come from the satellite image of the real field. [Video](docs/media/04-twin-pov.mp4) |
+| ![Operations](docs/media/02-operations.gif) **The farm, live, in 3D.** Every bed carries its crop at the height the model says it has grown; the robots move on the lanes between the beds, never on the crop. Click a robot, right-click the ground, and it goes there; draw a keep-out on the ground and every route avoids it. [Video](docs/media/02-operations.mp4) | ![Drone POV](docs/media/04-twin-pov.gif) **Through the drone's eyes.** Helios, the scout drone, flying its survey over the beds. The camera sits on the drone; the buildings and trees come from the satellite image of the real field. [Video](docs/media/04-twin-pov.mp4) |
 | ![Follow and dispatch](docs/media/05-twin-follow-dispatch.gif) **Send a rover somewhere.** Gaia, the seeder, seen from behind. A click on the ground in the 3D view sends it there along the lanes. [Video](docs/media/05-twin-follow-dispatch.mp4) | ![World model](docs/media/06-world-model.gif) **What if a drought hits?** The World view: weather, soil water, crop stages and the yield forecast. In the sandbox you fast-forward whole seasons and inject droughts, heatwaves, frost, storms, pests or an irrigation failure. [Video](docs/media/06-world-model.mp4) |
 | ![Breakdown and tow](docs/media/07-chaos-recovery.gif) **When a robot breaks.** A jammed motor strands Gaia in the field. The dashboard asks the operator; on confirmation Atlas, the logistics vehicle, wakes up, drives the lanes to Gaia, winches it and tows it to the repair station. (4× speed.) [Video](docs/media/07-chaos-recovery.mp4) | ![Alerts and analytics](docs/media/08-alerts-analytics.gif) **Alerts and numbers.** Statistical anomaly alerts (drought, heatwaves, waterlogging, disease clusters, irrigation shortfalls), robot incidents, harvest totals, water balance and energy. [Video](docs/media/08-alerts-analytics.mp4) |
 
@@ -51,9 +51,16 @@ and the dashboard switches to it automatically.
 
 ## Try it
 
-**In the browser, nothing to install:** press the Codespaces badge above. GitHub builds the stack,
-seeds a demo farm and opens the dashboard (about 120 free core-hours a month; the Codespace stops after
-30 minutes idle).
+**Live demo:** <https://arcadia-jjjrx6rwr449hprq-8080.app.github.dev> — sign in with **Admin** /
+**@dm1n**. It runs in a GitHub Codespace, so it may be asleep when you arrive; if the page does not
+load, press the Codespaces badge above and GitHub builds you a private copy in a few minutes (free
+account, about 120 core-hours a month; it stops after 30 minutes idle). Every copy seeds the same
+demo farm and uses the same demo sign-in.
+
+**Share your own live copy:** make the Codespace port public (`gh codespace ports visibility
+8080:public -c <name>`, or the Ports panel in VS Code) and send the link; the sign-in is on by
+default. On your own machine `setup.sh --demo --tunnel` gives a free public https address instead.
+Change the demo password in **Alerts → Users** before sharing anything real.
 
 **On your own machine** (Docker; Linux, macOS or Windows):
 

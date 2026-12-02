@@ -160,9 +160,10 @@ cd frontend && npm run dev        # Vite :5173 proxies /api and /ws to :8000
    Operations, the **Zones** panel draws keep-out and slow zones on the ground of the 3D farm (click the
    corners, Enter or double-click to close, Esc to cancel); routes go round keep-outs and the robots
    refuse to enter them.
-6. **Sign-in and roles.** `setup.sh --auth` (or `ARCADIA_AUTH_REQUIRED=true` in `.env`) makes the
-   dashboard and API require a login. The first admin account is `ARCADIA_ADMIN_USER` with the password
-   `setup.sh` wrote to `.env` as `ARCADIA_ADMIN_PASSWORD`. Admins add accounts in **Alerts → Users**:
+6. **Sign-in and roles.** The dashboard and API require a sign-in (`ARCADIA_AUTH_REQUIRED=true`, what
+   `setup.sh` writes; `setup.sh --no-auth` or `false` in `.env` opens it). The demo account is
+   **Admin / @dm1n** (`ARCADIA_ADMIN_USER` / `ARCADIA_ADMIN_PASSWORD`, created once when no users exist).
+   Admins add accounts in **Alerts → Users**:
    *viewer* (read only), *operator* (every farm and fleet action), *admin* (also accounts). The audit
    log names the signed-in user. Scripts sign in with `ARCADIA_USER` / `ARCADIA_PASSWORD`
    (`scripts/seed_demo.py` does).
