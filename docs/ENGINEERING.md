@@ -970,7 +970,7 @@ A daily, spatially explicit simulation of the field, vectorised over bed section
 | Statistics | anomaly detection (z-scores, SPI-30, CUSUM, robust spatial NDVI outliers with cause inference); Monte Carlo season and crop forecasts |
 | Operations | sow / side-dress N / weed / spray / harvest campaigns triggered by agronomy and workable weather, worked by an auto-sized virtual fleet plus the two physical robots |
 
-Crops: one per field (optionally a two-crop rotation block): maize, winter wheat, soybean and processing tomato, with FAO-56/FAO-33 parameters. Calibrated on Fresno's ERA5 climate, managed irrigated yields come out at about 111 t/ha (tomato), 7 t/ha (wheat), 8.7 t/ha (maize) and 2.4 t/ha (soybean).
+Crops: one per field (optionally a two-crop rotation block): maize, winter wheat, soybean and processing tomato, with FAO-56/FAO-33 parameters. Calibrated on the San Joaquin Valley's ERA5 climate (Madera County), managed irrigated yields come out at about 111 t/ha (tomato), 7 t/ha (wheat), 8.7 t/ha (maize) and 2.4 t/ha (soybean).
 
 ## Adaptive layout from imagery (`backend/app/services/imagery.py`, `layout.py`)
 

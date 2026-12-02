@@ -18,9 +18,31 @@ configure_logging()
 log = logging.getLogger("arcadia")
 
 
+async def _bootstrap_admin() -> None:
+    """The first admin account from ARCADIA_ADMIN_USER / ARCADIA_ADMIN_PASSWORD (once, if no users exist)."""
+    from sqlalchemy import select
+
+    from app.core.auth import hash_password
+    from app.core.db import session_scope
+    from app.models import User
+    try:
+        async with session_scope() as s:
+            if (await s.execute(select(User.id).limit(1))).first():
+                return
+            if not settings.admin_password:
+                if settings.auth_required:
+                    log.error("auth is required but no users exist and ARCADIA_ADMIN_PASSWORD is unset: nobody can log in")
+                return
+            s.add(User(username=settings.admin_user, password_hash=hash_password(settings.admin_password), role="admin"))
+            log.info("created the first admin user '%s'", settings.admin_user)
+    except Exception:  # noqa: BLE001
+        log.exception("admin bootstrap failed")
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
     log.info("Starting %s (bridge_mode=%s)", settings.app_name, settings.bridge_mode)
+    await _bootstrap_admin()
     await bridge.start()
     world_engine.start()
     try:
@@ -38,11 +60,32 @@ app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan,
               docs_url="/api/docs", openapi_url="/api/openapi.json")
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_methods=["*"], allow_headers=["*"])
 
-from app.api import audit as audit_api, zones as zones_api  # noqa: E402
+from app.api import audit as audit_api, auth as auth_api, zones as zones_api  # noqa: E402
 from app.services.audit import AuditMiddleware  # noqa: E402
+from app.core.auth import COOKIE, role_allows, verify_session  # noqa: E402
+from starlette.middleware.base import BaseHTTPMiddleware  # noqa: E402
+from starlette.responses import JSONResponse  # noqa: E402
 
-app.add_middleware(AuditMiddleware)
-for r in (farms.router, world.router, fleet.router, missions.router, incidents.router, chaos.router, telemetry.router, zones_api.router, audit_api.router):
+OPEN_PATHS = ("/api/auth/login", "/api/auth/session", "/api/health", "/api/docs", "/api/openapi.json")
+
+
+class AuthMiddleware(BaseHTTPMiddleware):
+    """Reads the session cookie into request.state.user; enforces login and roles when required."""
+    async def dispatch(self, request, call_next):
+        request.state.user = verify_session(request.cookies.get(COOKIE))
+        path = request.url.path
+        if settings.auth_required and path.startswith("/api") and not path.startswith(OPEN_PATHS):
+            user = request.state.user
+            if user is None:
+                return JSONResponse({"detail": "login required"}, status_code=401)
+            if not role_allows(user.get("role"), request.method, path):
+                return JSONResponse({"detail": f"your role ({user.get('role')}) may not do this"}, status_code=403)
+        return await call_next(request)
+
+
+app.add_middleware(AuditMiddleware)   # added first = inner: runs after AuthMiddleware has set request.state.user
+app.add_middleware(AuthMiddleware)    # added last = outermost
+for r in (farms.router, world.router, fleet.router, missions.router, incidents.router, chaos.router, telemetry.router, zones_api.router, audit_api.router, auth_api.router):
     app.include_router(r, prefix="/api")
 
 

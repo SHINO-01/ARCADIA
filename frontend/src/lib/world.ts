@@ -46,6 +46,8 @@ export interface Analysis {
   analysed: boolean
   climate?: { source: string; years: number; elevation: number; annual_rain_mm: number; annual_tmean: number; monthly_rain_prob: number[] }
   soil?: { sand: number; clay: number; om: number; ph: number; source: string; texture: string }
+  site?: { ok: boolean; land_use: 'farmland' | 'mixed' | 'built_up' | 'unknown'; terrain_class: 'flat' | 'gentle' | 'steep' | 'unknown'; summary: string; warnings: string[]
+    buildings_inside: number; roads_inside: number; water_inside: number; trees_inside: number; terrain: { slope_pct: number | null; relief_m: number | null; aspect_deg?: number; source: string; error?: string } }
   imagery?: { source: string; zoom: number; gsd_m: number; size_px: number[]; veg_cover_pct: number; preview_corners: number[][]; error?: string
     roads: { lnglat: number[][]; width_m: number; length_m: number; confidence: number; inside: boolean; distance_m: number }[]
     obstacles: { kind: string; lnglat: number[][]; area_m2: number; inside: boolean }[] }

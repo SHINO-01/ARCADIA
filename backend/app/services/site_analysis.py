@@ -47,7 +47,7 @@ async def run(farm_id: str) -> None:
     try:
         async with session_scope() as s:
             farm = await s.get(Farm, farm_id)
-            lat, lon, boundary, seed = farm.centroid_lat, farm.centroid_lng, farm.boundary, farm.seed
+            lat, lon, boundary, seed, area_m2 = farm.centroid_lat, farm.centroid_lng, farm.boundary, farm.seed, farm.area_m2
         setup: dict = {}
         await _progress(farm_id, "imagery", 5, "Fetching satellite imagery over the boundary")
         try:
@@ -59,7 +59,11 @@ async def run(farm_id: str) -> None:
             log.exception("imagery analysis failed")
             setup["imagery"] = {"error": str(e), "roads": [], "obstacles": []}
             await _progress(farm_id, "imagery", 35, f"imagery unavailable: {e}")
-        await _progress(farm_id, "climate", 40, "Fitting the weather generator to 10 years of ERA5 data")
+        await _progress(farm_id, "terrain", 36, "Checking land use and real elevations inside the boundary")
+        from app.services import site
+        setup["site"] = await asyncio.to_thread(site.assess, boundary, lat, lon, setup["imagery"], area_m2)
+        await _progress(farm_id, "terrain", 40, setup["site"]["summary"])
+        await _progress(farm_id, "climate", 42, "Fitting the weather generator to 10 years of ERA5 data")
         setup["climate"] = await asyncio.to_thread(climate_mod.calibrate, lat, lon, seed)
         c = setup["climate"]["clim"]
         await _progress(farm_id, "climate", 70, f"{setup['climate']['source']}: {c['annual_rain_mm']:.0f} mm/yr, {c['annual_tmean']:.1f} degC mean")

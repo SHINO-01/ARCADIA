@@ -10,7 +10,7 @@ through the robots' own eyes.
 
 ![The 3D twin: a low-poly farm built from a real field, with the fleet at work](docs/media/03-twin-overview.gif)
 
-*North Field, Fresno, California: 19 ha drawn on the map, 251 crop-bed sections, five robots.
+*North Field, Madera County, California: 18 ha drawn on the map, 251 crop-bed sections, five robots.
 [Full video](docs/media/03-twin-overview.mp4).*
 
 ## See it work

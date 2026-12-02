@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react'
 import { api } from '../lib/api'
 import { fmt } from '../lib/format'
-import { CROP_COLORS, type AuditRow } from '../lib/types'
+import { CROP_COLORS, type AuditRow, type UserRow } from '../lib/types'
 import { useLive } from '../store/live'
 import { useUI } from '../store/ui'
 import { Card, Chip, Empty, Kpi, Panel, Segmented, Spark } from '../components/ui'
@@ -10,7 +10,7 @@ import { Legend, TimeChart } from '../components/charts'
 import { fmtDate, worldApi } from '../lib/world'
 import { useWorld } from '../store/world'
 import { clsx } from 'clsx'
-import { Activity, Droplets, ShieldCheck, Sprout, Wheat } from 'lucide-react'
+import { Activity, Droplets, ShieldCheck, Sprout, Trash2, UserRound, Wheat } from 'lucide-react'
 import { Twin3D } from '../twin/Twin3D'
 import { FarmSetup } from '../panels/FarmSetup'
 import { FleetPanel } from '../panels/FleetPanel'
@@ -66,14 +66,50 @@ export function TwinView() {
 
 /* ------------------------------------------------------------------ Alerts */
 export function AlertsView() {
+  const user = useUI((s) => s.user)
   return (
     <div className="grid h-full gap-3 p-3" style={{ gridTemplateColumns: '1.1fr 1fr 1fr', gridTemplateRows: '1fr 1fr' }}>
       <div className="row-span-2 min-h-0"><AnomalyHistory /></div>
       <div className="min-h-0"><IncidentsPanel /></div>
       <div className="min-h-0"><ChaosPanel /></div>
       <div className="min-h-0"><FeedPanel /></div>
-      <div className="min-h-0"><AuditPanel /></div>
+      <div className="min-h-0">{user?.role === 'admin' ? <div className="grid h-full grid-rows-2 gap-3"><div className="min-h-0"><AuditPanel /></div><div className="min-h-0"><UsersPanel /></div></div> : <AuditPanel />}</div>
     </div>
+  )
+}
+
+/** Accounts and roles (admins only). The audit log names these users. */
+function UsersPanel() {
+  const notify = useUI((s) => s.notify)
+  const me = useUI((s) => s.user)
+  const [rows, setRows] = useState<UserRow[]>([])
+  const [form, setForm] = useState({ username: '', password: '', role: 'operator' })
+  const load = () => api.users().then(setRows).catch(() => {})
+  useEffect(() => { load() }, [])
+  const add = async () => {
+    try { await api.createUser(form); setForm({ username: '', password: '', role: 'operator' }); notify(`User ${form.username} created`, 'ok'); load() } catch (e) { notify((e as Error).message, 'err') }
+  }
+  const remove = async (u: UserRow) => {
+    if (!window.confirm(`Delete the account ${u.username}?`)) return
+    try { await api.deleteUser(u.id); notify(`User ${u.username} deleted`, 'ok'); load() } catch (e) { notify((e as Error).message, 'err') }
+  }
+  const field = 'rounded-md border border-line-2 bg-bg px-2 py-1 text-[11px] text-fg outline-none focus:border-leaf'
+  return (
+    <Card title="Users" icon={<UserRound size={15} />} right={<Chip>{rows.length}</Chip>}>
+      <ul className="space-y-1">{rows.map((u) => (
+        <li key={u.id} className="flex items-center gap-2 rounded-md bg-panel-2/40 px-2 py-1 text-[11px]">
+          <span className="font-semibold text-fg">{u.username}</span><Chip tone={u.role === 'admin' ? 'warn' : u.role === 'operator' ? 'ok' : undefined}>{u.role}</Chip>
+          {u.id === me?.id && <span className="text-fg-3">you</span>}
+          <button className="btn-ghost ml-auto" title="Delete account" disabled={u.id === me?.id} onClick={() => remove(u)}><Trash2 size={12} /></button>
+        </li>))}</ul>
+      <div className="mt-2 flex items-center gap-1.5">
+        <input className={clsx(field, 'w-24')} placeholder="username" value={form.username} onChange={(e) => setForm({ ...form, username: e.target.value })} />
+        <input className={clsx(field, 'w-28')} type="password" placeholder="password (8+)" value={form.password} onChange={(e) => setForm({ ...form, password: e.target.value })} />
+        <select className={field} value={form.role} onChange={(e) => setForm({ ...form, role: e.target.value })}><option value="viewer">viewer</option><option value="operator">operator</option><option value="admin">admin</option></select>
+        <button className="btn btn-solid" disabled={form.username.length < 2 || form.password.length < 8} onClick={add}>Add</button>
+      </div>
+      <p className="mt-1.5 text-[10px] text-fg-3">viewer: read only · operator: fleet, zones, world and farms · admin: also accounts</p>
+    </Card>
   )
 }
 

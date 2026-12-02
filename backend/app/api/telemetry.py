@@ -11,6 +11,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bridge.manager import bridge
+from app.core.config import settings
 from app.core.db import get_session
 from app.core.redis import CH_DASHBOARD, CH_TELEMETRY, KEY_ENERGY, get_redis
 from app.models import EnergyLog, Telemetry, YieldRecord
@@ -93,6 +94,11 @@ async def system_status(s: AsyncSession = Depends(get_session)):
 
 async def ws_telemetry(ws: WebSocket):
     """Live stream: telemetry frames + dashboard events, multiplexed on one socket."""
+    if settings.auth_required:
+        from app.core.auth import COOKIE, verify_session
+        if verify_session(ws.cookies.get(COOKIE)) is None:
+            await ws.close(code=4401)
+            return
     await ws.accept()
     r = get_redis()
     ps = r.pubsub()

@@ -141,6 +141,8 @@ async def analysis(farm_id: str, s: AsyncSession = Depends(get_session)):
                           "monthly_rain_prob": [round(x, 2) for x in c["p01"]]}
     if setup.get("soil_base"):
         out["soil"] = setup["soil_base"]
+    if setup.get("site"):
+        out["site"] = {k: v for k, v in setup["site"].items() if k != "elevation_grid"}
     if img:
         out["imagery"] = {k: img.get(k) for k in ("source", "zoom", "gsd_m", "size_px", "veg_cover_pct", "preview_corners", "error")}
         out["imagery"]["roads"] = [{k: r[k] for k in ("lnglat", "width_m", "length_m", "confidence", "inside", "distance_m")} for r in img.get("roads", [])]

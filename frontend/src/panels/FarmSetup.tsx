@@ -155,8 +155,8 @@ function SiteAnalysis({ farm, analysis, status, onRerun, overlays, setOverlays }
   farm: Farm; analysis: Analysis | null; status: Analysis['status']; onRerun: () => void
   overlays: { detections: boolean; imagery: boolean; soil: string | null }; setOverlays: (o: Partial<{ detections: boolean; imagery: boolean; soil: string | null }>) => void
 }) {
-  const steps = [{ k: 'imagery', label: 'Satellite imagery: roads, buildings, water, trees' }, { k: 'climate', label: 'Climate: 10 years of ERA5 weather' }, { k: 'soil', label: 'Soil: ISRIC SoilGrids' }]
-  const order = ['imagery', 'climate', 'soil', 'done']
+  const steps = [{ k: 'imagery', label: 'Satellite imagery: roads, buildings, water, trees' }, { k: 'terrain', label: 'Land use and terrain: is this flat farmland?' }, { k: 'climate', label: 'Climate: 10 years of ERA5 weather' }, { k: 'soil', label: 'Soil: ISRIC SoilGrids' }]
+  const order = ['imagery', 'terrain', 'climate', 'soil', 'done']
   const at = status ? order.indexOf(status.step) : -1
   if (status && !status.done) return (
     <div className="space-y-2">
@@ -171,8 +171,14 @@ function SiteAnalysis({ farm, analysis, status, onRerun, overlays, setOverlays }
   const im = analysis.imagery
   const kinds = (k: string) => im?.obstacles.filter((o) => o.kind === k && o.inside).length ?? 0
   const roadKm = (im?.roads.reduce((a, r) => a + r.length_m, 0) ?? 0) / 1000
+  const site = analysis.site
   return (
     <div className="space-y-3 text-xs">
+      {site && <div className={clsx('rounded-lg border px-3 py-2', site.ok ? 'border-leaf/40 bg-leaf/10' : 'border-sun/50 bg-sun/10')} role={site.ok ? undefined : 'alert'}>
+        <div className="flex items-center gap-2 text-xs font-semibold">{site.ok ? <Check size={13} className="text-leaf" /> : <AlertTriangle size={13} className="text-sun" />}{site.summary}</div>
+        {site.warnings.map((w) => <p key={w} className="mt-1 text-[11px] text-fg-2">{w}</p>)}
+        {site.ok && <p className="mt-0.5 text-[11px] text-fg-3">{site.buildings_inside} buildings, {site.roads_inside} roads inside · {site.terrain.source}</p>}
+      </div>}
       <div className="grid grid-cols-2 gap-2">
         <Fact label="Existing roads" value={`${im?.roads.length ?? 0}`} sub={`${roadKm.toFixed(1)} km, ${im?.roads.filter((r) => r.inside).length ?? 0} cross the field`} />
         <Fact label="Obstacles inside" value={`${kinds('building') + kinds('water') + kinds('trees')}`} sub={`${kinds('building')} buildings · ${kinds('water')} water · ${kinds('trees')} trees`} />

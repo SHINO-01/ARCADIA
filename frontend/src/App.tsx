@@ -7,6 +7,8 @@ import { Legend } from './components/Legend'
 import { NavRail, StatusBar } from './components/Shell'
 import { VIEW_KEYS } from './lib/nav'
 import { Onboarding } from './components/Onboarding'
+import { Login } from './components/Login'
+import type { Session } from './lib/types'
 import { SandboxBar, WorldView } from './views/WorldView'
 import { IncidentModal } from './panels/IncidentsPanel'
 import { AlertsView, AnalyticsView, OpsView, PlanView, TwinView } from './views/views'
@@ -23,7 +25,18 @@ export default function App() {
   const mainRef = useRef<HTMLElement>(null)
   const [rect, setRect] = useState<{ top: number; left: number; width: number; height: number } | null>(null)
 
-  useEffect(() => connect(), [connect])
+  // identity: ask who we are; the login screen gates everything when the deployment requires it
+  const [session, setSession] = useState<Session | null | 'error'>(null)
+  const setUser = useUI((s) => s.setUser)
+  useEffect(() => {
+    let alive = true
+    api.session().then((s) => { if (alive) { setSession(s); setUser(s.user) } }).catch(() => alive && setSession('error'))
+    const expired = () => { setSession((s) => (s && s !== 'error' && s.auth_required ? { ...s, user: null } : s)); setUser(null) }
+    window.addEventListener('arcadia:unauthorised', expired)
+    return () => { alive = false; window.removeEventListener('arcadia:unauthorised', expired) }
+  }, [setUser])
+  const needsLogin = session === null || session === 'error' || (session.auth_required && !session.user)
+  useEffect(() => { if (!needsLogin) return connect() }, [connect, needsLogin])
 
   // keyboard: 1-5 views, Esc, S stop, H dock, Backspace undo waypoint
   useEffect(() => {
@@ -70,6 +83,9 @@ export default function App() {
     return () => { ro.disconnect(); window.removeEventListener('resize', sync) }
   }, [mapSlot, view])
 
+  if (session === null) return <div className="flex h-full items-center justify-center bg-bg text-xs text-fg-3">Connecting…</div>
+  if (session === 'error') return <div className="flex h-full items-center justify-center bg-bg text-xs text-alert">The API is not reachable. Is the stack running?</div>
+  if (needsLogin) return <Login onLogin={(user) => { setSession({ ...session, user }); setUser(user) }} />
   return (
     <div className="flex h-full">
       <NavRail />

@@ -81,7 +81,7 @@ export const FarmMap = forwardRef<FarmMapHandle, FarmMapProps>(function FarmMap(
   useEffect(() => {
     if (!el.current || mapRef.current) return
     const style = MAPBOX_TOKEN ? `https://api.mapbox.com/styles/v1/mapbox/satellite-streets-v12?access_token=${MAPBOX_TOKEN}` : SATELLITE_STYLE
-    const map = new maplibregl.Map({ container: el.current, style, center: [-119.7982, 36.7012], zoom: 15.6, attributionControl: false, maxPitch: 60, fadeDuration: 0 })
+    const map = new maplibregl.Map({ container: el.current, style, center: [-120.2533, 36.9266], zoom: 15.6, attributionControl: false, maxPitch: 60, fadeDuration: 0 })
     if (MAPBOX_TOKEN) map.setTransformRequest(((url: string) => (url.startsWith('https://api.mapbox.com') ? { url: url.includes('access_token') ? url : `${url}${url.includes('?') ? '&' : '?'}access_token=${MAPBOX_TOKEN}` } : { url })) as RequestTransformFunction)
     map.addControl(new maplibregl.NavigationControl({ visualizePitch: true }), 'top-right')
     map.addControl(new maplibregl.ScaleControl({ unit: 'metric' }), 'bottom-right')

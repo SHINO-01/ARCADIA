@@ -1,10 +1,11 @@
-import type { AuditRow, ChaosConfig, ChaosPreset, Farm, Incident, Infrastructure, Mission, PlanParams, Robot, SystemStatus, Validation, Zone } from './types'
+import type { AuditRow, Session, SessionUser, UserRow, ChaosConfig, ChaosPreset, Farm, Incident, Infrastructure, Mission, PlanParams, Robot, SystemStatus, Validation, Zone } from './types'
 
 const BASE = '/api'
 
 async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(BASE + path, { headers: { 'Content-Type': 'application/json' }, ...init })
   if (!res.ok) {
+    if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new Event('arcadia:unauthorised'))
     let detail: unknown = res.statusText
     try { detail = (await res.json()).detail ?? detail } catch { /* ignore */ }
     // FastAPI validation errors arrive as a list of {loc, msg}; show them as one readable line
@@ -36,6 +37,13 @@ export const api = {
   estop: () => post<{ engaged: boolean }>('/fleet/estop'),
   estopRelease: () => post<{ engaged: boolean }>('/fleet/estop/release'),
   audit: (limit = 100) => req<AuditRow[]>(`/audit?limit=${limit}`),
+  // identity
+  session: () => req<Session>('/auth/session'),
+  login: (username: string, password: string) => post<{ user: SessionUser }>('/auth/login', { username, password }),
+  logout: () => post<{ ok: boolean }>('/auth/logout'),
+  users: () => req<UserRow[]>('/auth/users'),
+  createUser: (body: { username: string; password: string; role: string }) => post<UserRow>('/auth/users', body),
+  deleteUser: (id: string) => req<{ ok: boolean }>(`/auth/users/${id}`, { method: 'DELETE' }),
   farmStats: (id: string) => req<{ states: Record<string, number>; weeds: number; surveyed: number; avg_moisture: number }>(`/farms/${id}/stats`),
   world: (id: string) => req<unknown>(`/farms/${id}/world`),
 

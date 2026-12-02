@@ -51,6 +51,12 @@ class Settings(BaseSettings):
     celery_result_backend: str | None = None
 
     cors_origins: str = "*"
+    # identity: a login is required when auth_required is true; the secret signs session cookies;
+    # the admin password creates the first admin account on start-up (setup.sh generates both)
+    auth_required: bool = False
+    secret_key: str = "change-me-arcadia-dev-secret"
+    admin_user: str = "admin"
+    admin_password: str = ""
 
     @property
     def broker(self) -> str:

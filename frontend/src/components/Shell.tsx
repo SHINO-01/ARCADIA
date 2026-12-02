@@ -1,6 +1,6 @@
 /** Mission-control shell: left navigation rail + status bar with the world clock (real-time twin or simulation sandbox). */
 import { useEffect, useState } from 'react'
-import { Activity, Database, Gauge, OctagonAlert, Radio, Satellite } from 'lucide-react'
+import { Activity, Database, Gauge, OctagonAlert, Radio, Satellite, UserRound, LogOut } from 'lucide-react'
 import { api } from '../lib/api'
 import { clsx } from 'clsx'
 import { useLive } from '../store/live'
@@ -61,6 +61,7 @@ export function StatusBar({ fps }: { fps: number }) {
   const active = Object.values(fleet).filter((r) => r.active).length
   const estop = useLive((s) => s.estop)
   const notify = useUI((s) => s.notify)
+  const user = useUI((s) => s.user)
   const toggleEstop = async () => {
     try {
       if (estop) { if (!window.confirm('Release the emergency stop? Robots will accept missions again.')) return; await api.estopRelease(); notify('Emergency stop released', 'ok') }
@@ -89,6 +90,11 @@ export function StatusBar({ fps }: { fps: number }) {
         <span className={clsx('mono hidden w-[44px] items-center gap-1.5 lg:flex', view !== 'ops' && view !== 'plan' && 'invisible')} title="map fps"><Gauge size={12} className={clsx('shrink-0', fps >= 55 ? 'text-leaf' : fps >= 30 ? 'text-sun' : 'text-alert')} />{fps}</span>
         <span className="mono hidden w-[76px] items-center gap-1.5 xl:flex" title="telemetry rows this session"><Database size={12} className="shrink-0 text-fg-3" />{bridge?.telemetry ?? 0}</span>
         <span className="hidden w-[64px] text-right xl:inline"><WallClock /></span>
+        {user && <>
+          <span className="h-4 w-px bg-line" />
+          <span className="flex items-center gap-1.5" title={`Signed in as ${user.username} (${user.role})`}><UserRound size={12} className="shrink-0 text-fg-3" /><span className="hidden max-w-[90px] truncate lg:inline">{user.username}</span><span className="chip bg-line text-fg-2">{user.role}</span></span>
+          <button className="btn-ghost" title="Sign out" onClick={() => api.logout().then(() => location.reload())}><LogOut size={12} /></button>
+        </>}
       </div>
     </header>
   )

@@ -111,6 +111,10 @@ export const ROBOT_LABEL: Record<string, string> = {
   scout_uav: 'Scout UAV', seeder_ugv: 'Seeder UGV', cropcare_ugv: 'Crop Care UGV', harvester_ugv: 'Harvester UGV', logistics_agv: 'Logistics AGV',
 }
 export interface Zone { id: string; kind: 'keepout' | 'slow'; name: string; speed_mps: number | null; lnglat: number[][]; xy: number[][] }
+export type Role = 'viewer' | 'operator' | 'admin'
+export interface SessionUser { id: string; username: string; role: Role }
+export interface Session { auth_required: boolean; user: SessionUser | null; roles: Role[] }
+export interface UserRow extends SessionUser { created_at: string | null }
 export interface AuditRow { id: number; ts: string; actor: string; action: string; target: string | null; detail: Record<string, unknown>; ok: boolean }
 export interface Validation { score: number; passed: boolean; pass_score: number; checks: { id: string; label: string; weight: number; earned: number; ok: boolean; detail: string }[] }
 

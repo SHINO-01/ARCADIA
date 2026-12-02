@@ -10,6 +10,7 @@ from app.models.entities import (  # noqa: F401
     Mission,
     Robot,
     Telemetry,
+    User,
     WeatherDaily,
     WorldState,
     YieldRecord,

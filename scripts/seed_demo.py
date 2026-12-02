@@ -8,26 +8,44 @@ import time
 import urllib.request
 
 BASE = os.environ.get("ARCADIA_API", "http://localhost:8080/api")
+# North Field: an irrigated row-crop field west of Madera, California (San Joaquin Valley), chosen because it
+# is real farmland on flat ground (slope < 0.5 %, no buildings inside). The site analysis confirms both.
 DEMO = {
-    "name": "Demo Farm - San Joaquin Valley",
+    "name": "North Field",
     "seed": 42,
     "boundary": {"type": "Feature", "properties": {}, "geometry": {"type": "Polygon", "coordinates": [[
-        [-119.8000, 36.7000], [-119.7965, 36.7000], [-119.7960, 36.7014], [-119.7975, 36.7026],
-        [-119.8000, 36.7022], [-119.8000, 36.7000]]]}},
+        [-120.2553, 36.9245], [-120.2514, 36.9245], [-120.2514, 36.9287], [-120.2553, 36.9287], [-120.2553, 36.9245]]]}},
 }
+COOKIE = ""
 
 
 def call(method, path, body=None, timeout=300):
     data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(BASE + path, data=data, method=method, headers={"Content-Type": "application/json"})
+    headers = {"Content-Type": "application/json"}
+    if COOKIE:
+        headers["Cookie"] = COOKIE
+    req = urllib.request.Request(BASE + path, data=data, method=method, headers=headers)
     with urllib.request.urlopen(req, timeout=timeout) as r:
         return json.loads(r.read() or b"null")
+
+
+def login() -> None:
+    """When the deployment requires a login (ARCADIA_AUTH_REQUIRED=true), sign in with ARCADIA_USER / ARCADIA_PASSWORD."""
+    global COOKIE
+    user, pw = os.environ.get("ARCADIA_USER"), os.environ.get("ARCADIA_PASSWORD")
+    if not (user and pw):
+        return
+    req = urllib.request.Request(BASE + "/auth/login", data=json.dumps({"username": user, "password": pw}).encode(), method="POST",
+                                 headers={"Content-Type": "application/json"})
+    with urllib.request.urlopen(req, timeout=30) as r:
+        COOKIE = r.headers.get("Set-Cookie", "").split(";")[0]
 
 
 def say(msg):
     print(f"    {msg}", flush=True)
 
 
+login()
 farm = call("POST", "/farms", DEMO)
 fid = farm["id"]
 say(f"farm {farm['name']}: {farm['area_m2'] / 10000:.1f} ha")
@@ -40,6 +58,11 @@ for _ in range(200):
 a = call("GET", f"/farms/{fid}/analysis")
 say(f"site: {len((a.get('imagery') or {}).get('roads', []))} roads detected, {(a.get('soil') or {}).get('texture')} soil, "
     f"{(a.get('climate') or {}).get('annual_rain_mm')} mm/yr ({(a.get('climate') or {}).get('source')})")
+site = a.get("site") or {}
+say(f"suitability: {site.get('summary', 'not assessed')}")
+if site and not site.get("ok"):
+    for w in site.get("warnings", []):
+        say(f"  ! {w}")
 farm = call("POST", f"/farms/{fid}/plan", {})
 L = farm["plan"]["layout"]
 say(f"layout: {L['sections']} sections in {len(L.get('zones', []))} zone(s), {L['cropped_pct']}% cropped")

@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { Farm } from '../lib/types'
+import type { Farm, SessionUser } from '../lib/types'
 
 export type View = 'plan' | 'world' | 'ops' | 'twin' | 'alerts' | 'analytics'
 export type Mode = 'draw' | 'plan' | 'ops'
@@ -28,6 +28,8 @@ interface UIState {
   follow: string | null              // 3D camera follow target
   mapSlot: HTMLElement | null        // the active view's map placeholder (map is mounted once in App)
   toast: { msg: string; kind: 'ok' | 'err' | 'info'; id: number } | null
+  user: SessionUser | null         // who is signed in (null when the deployment needs no login)
+  setUser: (u: SessionUser | null) => void
   setView: (v: View) => void
   setMode: (m: Mode) => void
   setDrawPurpose: (p: DrawPurpose) => void
@@ -80,6 +82,8 @@ export const useUI = create<UIState>((set) => ({
   setOnboarding: (onboarding) => set({ onboarding }),
   setFollow: (follow) => set({ follow }),
   setMapSlot: (mapSlot) => set({ mapSlot }),
+  user: null,
+  setUser: (user) => set({ user }),
   notify: (msg, kind = 'info') => {
     const id = ++toastId
     set({ toast: { msg, kind, id } })
