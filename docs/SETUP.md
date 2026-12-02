@@ -138,10 +138,14 @@ cd frontend && npm run dev        # Vite :5173 proxies /api and /ws to :8000
 1. **Set up a farm.** The first visit opens a welcome dialog: search for the place, then draw the field
    boundary on the satellite map. The **Farm** view walks through site analysis (roads and obstacles from
    imagery, 10 years of ERA5 climate, SoilGrids soil), the adaptive bed layout, the crop choice (a
-   Monte Carlo season for each crop) and activation. `make seed-demo` does all of this for a demo farm.
+   Monte Carlo season for each crop) and activation. `make seed-demo` does all of this for a demo farm
+   (North Field, an irrigated field west of Madera, California). The site analysis reports whether the
+   boundary is flat farmland (buildings and roads inside it, real slope and relief); the map is used
+   only for this first step, and once a layout exists the Farm view shows the planned farm in 3D.
 2. **Watch the farm.** The **World** view shows weather, soil water, crop stages, the yield forecast,
-   field-operation campaigns and statistical anomalies. **Operations** is the live map with the fleet;
-   **3D Twin** is the Webots view; **Alerts** and **Analytics** hold the history.
+   field-operation campaigns and statistical anomalies. **Operations** is the live 3D farm with the fleet
+   and the RTS controls; **3D Twin** is the same farm with the camera controls and LiDAR (and Webots' own
+   camera when it is running); **Alerts** and **Analytics** hold the history and the audit log.
 3. **Real-time or simulation.** The switch in the status bar picks the timeline:
    * **Real-time** (default, always on start-up): farm time runs 1:1 with the wall clock, in the farm's
      local solar time. Daily records arrive once a day; after downtime the twin catches up.
@@ -152,6 +156,20 @@ cd frontend && npm run dev        # Vite :5173 proxies /api and /ws to :8000
 4. **Command robots.** Robots work the campaign queues on their own. To take over, select a unit on the
    Operations map and use the command bar (keys and rules under *RTS unit control* below). Faults raise an
    incident; a tow is dispatched only after you confirm it in the maintenance dialog.
+5. **Safety.** **E-STOP** in the status bar halts every robot and blocks dispatch until released. In
+   Operations, the **Zones** panel draws keep-out and slow zones on the ground of the 3D farm (click the
+   corners, Enter or double-click to close, Esc to cancel); routes go round keep-outs and the robots
+   refuse to enter them.
+6. **Sign-in and roles.** `setup.sh --auth` (or `ARCADIA_AUTH_REQUIRED=true` in `.env`) makes the
+   dashboard and API require a login. The first admin account is `ARCADIA_ADMIN_USER` with the password
+   `setup.sh` wrote to `.env` as `ARCADIA_ADMIN_PASSWORD`. Admins add accounts in **Alerts → Users**:
+   *viewer* (read only), *operator* (every farm and fleet action), *admin* (also accounts). The audit
+   log names the signed-in user. Scripts sign in with `ARCADIA_USER` / `ARCADIA_PASSWORD`
+   (`scripts/seed_demo.py` does).
+7. **3D models.** The farm is drawn with Poly Pizza models (crops, weeds, trees, buildings, yard,
+   robots). `node frontend/scripts/fetch_models.mjs` downloads them with a free Poly Pizza API key
+   (`POLYPIZZA_API_KEY` in `.env`) into `frontend/public/models/` with the credits file; where a model
+   is missing a plain stand-in is drawn and the browser console says which slot to fetch.
 
 ## Stopping and clean-up
 

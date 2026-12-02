@@ -117,14 +117,18 @@ export class Lidar {
       if (!h.object || h.kind === 'ground') continue
       let key: string, make: () => Detection | null
       if (h.kind === 'bed') {
-        const info = h.instance === undefined ? null : this.sectionInfo(h.instance)
+        const sectionOf = h.object.userData.sectionOf as ((i: number) => number | undefined) | undefined
+        const idx = h.instance === undefined ? undefined : sectionOf ? sectionOf(h.instance) : h.instance
+        const info = idx === undefined ? null : this.sectionInfo(idx)
         if (!info) continue
         key = `bed:${info.id}`; make = () => ({ kind: 'bed', label: info.label, box: info.box, dist: h.d })
       } else {
-        const root = h.kind === 'robot' ? robotRoot(h.object) : h.object
-        key = `${h.kind}:${root.id}`
-        const label = (root.userData.label as string) ?? (root.userData.robotId ? `robot ${root.userData.robotId}` : h.kind)
-        make = () => ({ kind: h.kind, label, box: new THREE.Box3().setFromObject(root), dist: h.d })
+        const root = h.kind === 'robot' ? robotRoot(h.object) : labelledRoot(h.object)
+        const inst = (root as THREE.InstancedMesh).isInstancedMesh && h.instance !== undefined ? h.instance : undefined
+        key = `${h.kind}:${root.id}${inst !== undefined ? `:${inst}` : ''}`
+        const label = inst !== undefined && root.userData.instanceLabel ? (root.userData.instanceLabel as (i: number) => string)(inst)
+          : (root.userData.label as string) ?? (root.userData.robotId ? `robot ${root.userData.robotId}` : h.kind)
+        make = () => ({ kind: h.kind, label, box: inst !== undefined && root.userData.instanceBox ? (root.userData.instanceBox as (i: number) => THREE.Box3)(inst) : new THREE.Box3().setFromObject(root), dist: h.d })
       }
       const det = seen.get(key)
       if (det) det.dist = Math.min(det.dist, h.d)
@@ -224,6 +228,13 @@ function setLabel(sprite: THREE.Sprite, text: string, colour: string) {
   ctx.fillStyle = colour; ctx.textAlign = 'center'; ctx.textBaseline = 'middle'
   ctx.fillText(text, canvas.width / 2, 25, canvas.width - 20)
   tex.needsUpdate = true
+}
+
+/** The object that carries the label (a building's holder group rather than the model's sub-meshes). */
+function labelledRoot(o: THREE.Object3D): THREE.Object3D {
+  let cur: THREE.Object3D | null = o
+  while (cur) { if (cur.userData.label || cur.userData.instanceLabel) return cur; cur = cur.parent }
+  return o
 }
 
 function kindOf(o: THREE.Object3D): string {

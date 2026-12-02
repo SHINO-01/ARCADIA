@@ -1,7 +1,8 @@
 /** Low-poly style for the 3D twin: flat-shaded terrain coloured by land use instead of the satellite
- * photo, with the site analysis's buildings as blocks, tree stands as cones and water as flat blue. */
+ * photo, with the site analysis's buildings and tree stands as Poly Pizza models and water as flat blue. */
 import * as THREE from 'three'
 import type { Origin } from './geo'
+import { instancedMaterial, loadModel, modelGeometry } from './models'
 import type { Analysis, TerrainGrid, WorldConfig } from '../lib/world'
 import { heightSampler } from './terrain'
 
@@ -56,6 +57,8 @@ export function buildObstacles(obstacles: Analysis['imagery'] extends infer I ? 
   group.name = 'obstacles'
   const trunkMat = new THREE.MeshLambertMaterial({ color: 0x6b4a2e })
   const leafMats = [0x3f7a3a, 0x4f8f42, 0x356b33].map((col) => new THREE.MeshLambertMaterial({ color: col, flatShading: true }))
+  const treeSpots: { x: number; y: number; z: number; h: number; yaw: number }[] = []
+  const treeFallback: THREE.Object3D[] = []
   let k = 0
   for (const o of obstacles ?? []) {
     const ring: Ring = o.lnglat.map(([lng, lat]) => origin.toXY(lat, lng))
@@ -67,20 +70,38 @@ export function buildObstacles(obstacles: Analysis['imagery'] extends infer I ? 
     if (o.kind === 'building') {
       const shape = new THREE.Shape(ring.map(([x, y]) => new THREE.Vector2(x, y)))
       const h = Math.min(7, 3.2 + Math.sqrt(o.area_m2) * 0.12)
-      const walls = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false }),
-        new THREE.MeshLambertMaterial({ color: WALLS[k % WALLS.length], flatShading: true }))
-      walls.position.z = z
-      walls.userData.kind = 'building'; walls.userData.label = `building ${Math.round(o.area_m2)} m²`
-      const roof = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshLambertMaterial({ color: ROOFS[k % ROOFS.length] }))
-      roof.position.z = z + h + 0.02
-      group.add(walls, roof)
+      const holder = new THREE.Group()
+      holder.userData.kind = 'building'; holder.userData.label = `building ${Math.round(o.area_m2)} m²`
+      holder.position.set(cx, cy, z)
+      group.add(holder)
+      // the footprint's longest edge sets the orientation; the model is stretched to the footprint's box
+      let best = 0, ang = 0
+      for (let i = 0; i + 1 < ring.length; i++) { const d = Math.hypot(ring[i + 1][0] - ring[i][0], ring[i + 1][1] - ring[i][1]); if (d > best) { best = d; ang = Math.atan2(ring[i + 1][1] - ring[i][1], ring[i + 1][0] - ring[i][0]) } }
+      const ca = Math.cos(-ang), sa = Math.sin(-ang)
+      const rx = ring.map(([x, y]) => (x - cx) * ca - (y - cy) * sa), ry = ring.map(([x, y]) => (x - cx) * sa + (y - cy) * ca)
+      const w = Math.max(2, Math.max(...rx) - Math.min(...rx)), d = Math.max(2, Math.max(...ry) - Math.min(...ry))
+      const slot = o.area_m2 > 250 ? 'barn' : 'farmhouse'
+      loadModel(slot).then((model) => {
+        if (model) {
+          const ext = new THREE.Box3().setFromObject(model).getSize(new THREE.Vector3())
+          model.scale.multiply(new THREE.Vector3(w / Math.max(1e-3, ext.x), d / Math.max(1e-3, ext.y), h / Math.max(1e-3, ext.z)))
+          model.rotation.z = ang
+          holder.add(model)
+          return
+        }
+        const walls = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false }), new THREE.MeshLambertMaterial({ color: WALLS[k % WALLS.length], flatShading: true }))
+        walls.position.set(-cx, -cy, 0)
+        const roof = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshLambertMaterial({ color: ROOFS[k % ROOFS.length] }))
+        roof.position.set(-cx, -cy, h + 0.02)
+        holder.add(walls, roof)
+      })
     } else if (o.kind === 'water') {
       const shape = new THREE.Shape(ring.map(([x, y]) => new THREE.Vector2(x, y)))
       const water = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshLambertMaterial({ color: 0x3f7fb3 }))
       water.position.z = z + 0.05
       water.userData.kind = 'water'
       group.add(water)
-    } else {  // trees: a cone every ~6 m inside the stand
+    } else {  // trees: one every ~6 m inside the stand
       const minx = Math.min(...xs), maxx = Math.max(...xs), miny = Math.min(...ys), maxy = Math.max(...ys)
       let n = 0
       for (let x = minx + 3; x < maxx && n < 120; x += 6) for (let y = miny + 3; y < maxy && n < 120; y += 6) {
@@ -89,15 +110,31 @@ export function buildObstacles(obstacles: Analysis['imagery'] extends infer I ? 
         n++
         const hgt = 5 + (noise(jx * 3, jy * 3) + 1) * 1.5, r = 2 + (noise(jy, jx) + 1) * 0.6
         const gz = groundAt(jx, jy)
+        treeSpots.push({ x: jx, y: jy, z: gz, h: hgt, yaw: noise(jy * 7, jx * 3) * Math.PI })
         const crown = new THREE.Mesh(new THREE.ConeGeometry(r, hgt, 6), leafMats[n % leafMats.length])
         crown.rotation.x = Math.PI / 2; crown.position.set(jx, jy, gz + hgt / 2 + 0.8)
         crown.userData.kind = 'tree'; crown.userData.label = `tree ${hgt.toFixed(0)} m`
         const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.3, 1.2, 5), trunkMat)
         trunk.rotation.x = Math.PI / 2; trunk.position.set(jx, jy, gz + 0.6)
         trunk.userData.kind = 'tree'; trunk.userData.label = crown.userData.label
+        crown.visible = trunk.visible = false
+        treeFallback.push(crown, trunk)
         group.add(crown, trunk)
       }
     }
+  }
+  if (treeSpots.length) {
+    modelGeometry('tree').then((g) => {
+      if (!g) { treeFallback.forEach((o) => { o.visible = true }); return }
+      const mesh = new THREE.InstancedMesh(g.geometry, instancedMaterial(), treeSpots.length)
+      mesh.name = 'trees'; mesh.userData.kind = 'tree'; mesh.frustumCulled = false
+      mesh.userData.instanceLabel = (i: number) => `tree ${treeSpots[i].h.toFixed(0)} m`
+      mesh.userData.instanceBox = (i: number) => { const t = treeSpots[i]; const r = t.h * 0.3; return new THREE.Box3(new THREE.Vector3(t.x - r, t.y - r, t.z), new THREE.Vector3(t.x + r, t.y + r, t.z + t.h)) }
+      const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 0, 1)
+      treeSpots.forEach((t, i) => { const k = t.h / g.height; q.setFromAxisAngle(up, t.yaw); m.compose(p.set(t.x, t.y, t.z), q, s.set(k, k, k)); mesh.setMatrixAt(i, m) })
+      mesh.instanceMatrix.needsUpdate = true
+      group.add(mesh)
+    })
   }
   return group
 }

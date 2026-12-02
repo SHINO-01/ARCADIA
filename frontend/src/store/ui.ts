@@ -12,8 +12,6 @@ interface UIState {
   view: View
   mode: Mode
   drawPurpose: DrawPurpose         // what the map's polygon tool is drawing
-  opsMode: '3d' | 'map'            // Operations view: the 3D twin (default) or the 2D map
-  pendingDraw: boolean             // a zone draw requested from the 3D view: start it once the map shows
   farms: Farm[]
   farm: Farm | null
   selected: string[]                 // RTS-style unit selection (ctrl/shift-click for multi)
@@ -33,8 +31,6 @@ interface UIState {
   setView: (v: View) => void
   setMode: (m: Mode) => void
   setDrawPurpose: (p: DrawPurpose) => void
-  setOpsMode: (m: '3d' | 'map') => void
-  setPendingDraw: (v: boolean) => void
   setFarms: (f: Farm[]) => void
   setFarm: (f: Farm | null) => void
   select: (ids: string[], primary?: string | null) => void
@@ -56,7 +52,7 @@ interface UIState {
 
 let toastId = 0
 export const useUI = create<UIState>((set) => ({
-  view: 'plan', mode: 'draw', drawPurpose: 'boundary', opsMode: '3d', pendingDraw: false, farms: [], farm: null, selected: [], selectedRobot: null, dispatchArm: null, route: [], routeLoop: true,
+  view: 'plan', mode: 'draw', drawPurpose: 'boundary', farms: [], farm: null, selected: [], selectedRobot: null, dispatchArm: null, route: [], routeLoop: true,
   hoverInfo: null, layer: 'state', overlays: { detections: true, imagery: false, soil: null }, onboarding: false, follow: null, mapSlot: null, toast: null,
   setView: (view) => set((s) => ({ view, mode: view === 'plan' ? (s.farm ? 'plan' : 'draw') : view === 'ops' ? 'ops' : s.mode })),
   setMode: (mode) => set({ mode }),
@@ -73,8 +69,6 @@ export const useUI = create<UIState>((set) => ({
   popRoutePoint: () => set((s) => ({ route: s.route.slice(0, -1) })),
   clearRoute: () => set({ route: [] }),
   setDrawPurpose: (drawPurpose) => set({ drawPurpose }),
-  setOpsMode: (opsMode) => set({ opsMode }),
-  setPendingDraw: (pendingDraw) => set({ pendingDraw }),
   setRouteLoop: (routeLoop) => set({ routeLoop }),
   setHoverInfo: (hoverInfo) => set({ hoverInfo }),
   setLayer: (layer) => set({ layer }),

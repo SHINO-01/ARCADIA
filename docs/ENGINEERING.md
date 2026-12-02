@@ -812,14 +812,32 @@ Redis carries **live** state; Postgres keeps **durable** state. Celery uses Redi
   `store/live.ts` (fleet, missions, incidents, energy, section overrides, event feed) and
   `store/world.ts` (clock, weather, KPIs, campaigns, anomalies, forecast). It reconnects with backoff
   and starts from a snapshot.
-* **Views** (keys 1–6): Farm (setup wizard), World (world model), Operations (map and fleet),
-  3D Twin (Webots stream), Alerts, Analytics.
-* **Map**: MapLibre with satellite imagery; bed sections as GeoJSON layers recoloured by stage, NDVI,
-  water, health, yield or crop; overlays for detected roads, obstacles, classification and soil
-  rasters (served as PNGs by `/api/world/soil/{layer}.png`).
-* **Altara** draws robots, trails and routes on a canvas above the map (section 8.2).
-* **RTS control**: click to select, ctrl/shift-click to add, right-click to move, shift+right-click for
-  waypoints, then Patrol or Go; `S` stop, `H` dock, `Esc` clear.
+* **Views** (keys 1–6): Farm (setup wizard), World (world model), Operations (the 3D farm with the
+  fleet), 3D Twin (the same scene with the camera and LiDAR controls, or Webots' own camera when it is
+  running), Alerts (incidents, chaos, audit log, user accounts), Analytics.
+* **Map, only at the start**: MapLibre with satellite imagery is used to draw the field boundary and to
+  inspect the site analysis (detected roads, obstacles, classification, soil rasters served as PNGs by
+  `/api/world/soil/{layer}.png`). As soon as a layout exists the Farm view shows the planned farm in
+  3D (`GET /farms/{id}/world`), and every later view is the 3D twin.
+* **The 3D twin** (`frontend/src/twin/`): three.js, one WebGL context. Terrain from the world model's
+  elevation grid (low-poly land-use colouring or the satellite drape), beds as instanced soil slabs
+  painted by the chosen layer, and Poly Pizza models for everything on them: each crop is one model
+  instanced along its bed sections and scaled to the canopy height the world model reports in
+  `field_state`, weeds, trees (instanced), buildings (stretched to the detected footprint), the yard
+  and the robots (`twin/models.ts` bakes a GLB into one vertex-coloured geometry for instancing;
+  `frontend/scripts/fetch_models.mjs` downloads the set listed in `public/models/manifest.json`).
+  Keep-out and slow zones are drawn on the ground of the twin: corners by click, Enter or double
+  click to close; the polygon goes to `POST /zones` in lng/lat through the farm origin.
+* **RTS control** (Operations): click to select, ctrl/shift-click to add, right-click the ground to
+  move, shift+right-click for waypoints, then Patrol or Go; an armed task is dropped on a bed section;
+  `S` stop, `H` dock, `Esc` clear.
+* **Site suitability** (`services/site.py`): the analysis counts buildings and roads inside the
+  boundary and samples real elevations on a grid (Open-Meteo, Copernicus DEM) to fit a plane; the
+  wizard reports *farmland / mixed / built-up* and *flat / gentle / steep* before any layout is made.
+* **Identity** (`core/auth.py`, `api/auth.py`): users with pbkdf2 passwords and an HMAC-signed
+  session cookie; roles viewer / operator / admin enforced by a middleware when
+  `ARCADIA_AUTH_REQUIRED` is on (the WebSocket checks the same cookie); the audit middleware names
+  the signed-in user.
 * The status bar carries the world clock with the Real-time / Simulation switch, and the link,
   simulator, telemetry rate, active robots, map fps and row count; the simulation sandbox adds its
   own control bar.

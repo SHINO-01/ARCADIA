@@ -1,4 +1,4 @@
-/** Keep-out and slow zones of the live farm: draw on the map, list, delete. */
+/** Keep-out and slow zones of the live farm: draw in the 3D twin, list, delete. */
 import { useState } from 'react'
 import { Ban, Gauge, Loader2, Trash2 } from 'lucide-react'
 import { clsx } from 'clsx'
@@ -30,7 +30,7 @@ export function ZonesPanel({ onDraw, className }: { onDraw: (purpose: DrawPurpos
             <button className={clsx('btn flex-1 px-2 py-1', purpose === 'keepout' && 'btn-danger')} onClick={() => onDraw('keepout')}><Ban size={12} />Draw keep-out</button>
             <button className={clsx('btn flex-1 px-2 py-1', purpose === 'slow' && 'btn-primary')} onClick={() => onDraw('slow')}><Gauge size={12} />Draw slow zone</button>
           </div>
-          {drawing && <p className="mt-1.5 text-[11px] text-sun">Click the corners on the map; double-click or Enter to close.</p>}
+          {drawing && <p className="mt-1.5 text-[11px] text-sun">Click the corners on the ground; Enter or double-click to close, Esc to cancel.</p>}
           <ul className="mt-2 max-h-48 space-y-1 overflow-auto">
             {zones.map((z) => (
               <li key={z.id} className="flex items-center gap-2 rounded-md bg-panel-2/60 px-2 py-1">

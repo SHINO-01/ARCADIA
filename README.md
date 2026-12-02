@@ -30,8 +30,10 @@ through the robots' own eyes.
 1. **Draw the field.** Search for a place on the satellite map and draw the boundary. Any shape, any
    size.
 2. **Read the land.** ARCADIA finds the roads, buildings, trees and water already there from the
-   satellite image (classic image processing, no neural network), fetches ten years of real weather
-   for that spot and the soil type.
+   satellite image (classic image processing, no neural network), checks the real elevations so you
+   know the field is flat farmland and not a housing estate, and fetches ten years of real weather
+   for that spot and the soil type. The map is only for this first step: from the layout onwards
+   everything is the 3D farm.
 3. **Lay out the farm.** Long crop beds in the direction that fits the shape best, lanes between them
    for the machines, a turning track around the edge, lanes around every obstacle, docks and a repair
    station in a yard outside the field. A pre-flight check scores the layout out of 100 before it goes
@@ -73,7 +75,8 @@ physics simulator. The full operator's guide is in [docs/SETUP.md](docs/SETUP.md
 | **Adaptive layout** | Controlled-traffic farming: beds, tramlines, headland, alleys, service lanes around obstacles, yard pads. Orientation optimised per zone; a connectivity repair guarantees every bed is reachable. |
 | **World model** | Daily weather generator, FAO-56 soil-water balance per bed section, crop growth, nitrogen, weeds, disease, heat/frost/drought damage, statistical anomaly detection, Monte Carlo yield forecasts. Real-time twin plus a fast-forward sandbox. |
 | **Fleet** | Helios (scout drone), Gaia (seeder), Aegis (crop care), Ceres (harvester), Atlas (logistics and towing). Robots only ever drive on the lanes; harvest is the one pass down a bed. Two robots active at a time on a laptop. |
-| **Dashboard** | React. 2D map with RTS-style unit control, the 3D twin (low-poly or satellite; overview, top, follow and robot POV cameras), world model, alerts, analytics. |
+| **Dashboard** | React. The satellite map for drawing the field, then the 3D farm for everything else: RTS-style unit control, keep-out and slow zones drawn on the ground, Poly Pizza models for crops, trees, buildings, yard and robots, overview / top / follow / robot POV cameras with a simulated LiDAR, world model, alerts, analytics. |
+| **Safety and identity** | Fleet emergency stop, keep-out zones that routing and the robots themselves respect, slow zones, an audit log of every action with who did it, and sign-in with viewer / operator / admin roles (`setup.sh --auth`). |
 | **Simulators** | Webots + ROS 2 (physics, native) or the built-in headless twin (anywhere, including Codespaces). Same commands, telemetry and events for both. |
 | **Chaos engine** | Random motor jams, battery collapses, GPS glitches, network drops and bogging down in mud, to exercise the recovery procedures. |
 | **Backend** | FastAPI, Celery, Redis, PostgreSQL + TimescaleDB, Caddy, all in Docker Compose. |
@@ -89,8 +92,9 @@ wheel, read [docs/ENGINEERING.md](docs/ENGINEERING.md); its animated system diag
   could.
 * Perception is mocked: the drone "sees" a bed when it flies over it, and the measurements are the
   model's truth plus sensor noise. There is no image recognition.
-* The 3D robots are stylised; low-poly models from Poly Pizza drop into `frontend/public/models/`.
-* No log-in. Share a Codespace port as private, or put the public one behind an access control.
+* The 3D models are low-poly Poly Pizza assets (`node frontend/scripts/fetch_models.mjs` with a free
+  Poly Pizza key downloads them; a plain stand-in shows where one is missing).
+* Sign-in is optional (`ARCADIA_AUTH_REQUIRED`). Without it, share a Codespace port as private.
 
 ## Credits
 

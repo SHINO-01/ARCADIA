@@ -11,8 +11,20 @@ mkdirSync(OUT, { recursive: true })
 const key = process.env.POLYPIZZA_API_KEY ?? (readFileSync(new URL('../../.env', import.meta.url), 'utf8').match(/^POLYPIZZA_API_KEY=(.+)$/m)?.[1] ?? '').trim()
 if (!key) throw new Error('POLYPIZZA_API_KEY missing')
 
-// slot -> Poly Pizza model id, size (longest extent, m), yaw (deg, after Y-up -> Z-up; 0 = model faces +x)
+// slot -> Poly Pizza model id (or a search query, first CC0/CC-BY result under maxTris), size (longest
+// extent, m; height when vertical), yaw (deg, after Y-up -> Z-up; 0 = model faces +x)
 const WANT = {
+  // crops (instanced along every bed section and scaled to the canopy height), weeds, trees, buildings
+  crop_maize: { query: 'corn', size: 1.0, yaw: 0, maxTris: 400 },
+  crop_wheat: { query: 'wheat', size: 1.0, yaw: 0, maxTris: 400 },
+  crop_soybean: { query: 'soybean', size: 0.8, yaw: 0, maxTris: 400 },
+  crop_tomato: { query: 'tomato plant', size: 1.0, yaw: 0, maxTris: 400 },
+  crop_lettuce: { query: 'lettuce', size: 0.5, yaw: 0, maxTris: 400 },
+  crop_generic: { query: 'plant', size: 0.8, yaw: 0, maxTris: 400 },
+  weed: { query: 'grass', size: 0.6, yaw: 0, maxTris: 300 },
+  tree: { query: 'tree', size: 7.0, yaw: 0, vertical: true, maxTris: 600 },
+  barn: { query: 'barn', size: 1.0, yaw: 0, maxTris: 3000 },
+  farmhouse: { query: 'farm house', size: 1.0, yaw: 0, maxTris: 3000 },
   scout_uav: { id: 'DNbUoMtG3H', size: 0.9, yaw: -90 },
   seeder_ugv: { id: 'tzOLXetacM', size: 1.6, yaw: -90 },
   cropcare_ugv: { id: 'WRd1piJOfh', size: 1.4, yaw: -90 },
@@ -25,8 +37,22 @@ const WANT = {
 }
 const manifest = {}
 const credits = ['# Model credits', '', 'Low-poly models from [Poly Pizza](https://poly.pizza), used in the dashboard\'s 3D twin.', '']
+const get = async (url) => {
+  for (let attempt = 1; ; attempt++) {
+    try { return await fetch(url, { headers: { 'x-auth-token': key } }) } catch (e) { if (attempt >= 4) throw e; await new Promise((r) => setTimeout(r, 1500 * attempt)) }
+  }
+}
 for (const [slot, w] of Object.entries(WANT)) {
-  const r = await fetch(`https://api.poly.pizza/v1.1/model/${w.id}`, { headers: { 'x-auth-token': key } })
+  let id = w.id
+  if (!id) {   // pick the lightest acceptable model for the query
+    const s = await get(`https://api.poly.pizza/v1.1/search/${encodeURIComponent(w.query)}?Limit=20`)
+    if (!s.ok) throw new Error(`${slot}: search ${s.status} ${await s.text()}`)
+    const j = await s.json()
+    const list = (j.results ?? j.Results ?? j).filter((m) => /CC0|CC-BY/.test(m.Licence ?? '') && !m.Animated && (m['Tri Count'] ?? 0) <= (w.maxTris ?? 2000))
+    if (!list.length) { console.warn(`${slot}: no model found for "${w.query}"`); continue }
+    id = list.sort((a, b) => (a['Tri Count'] ?? 0) - (b['Tri Count'] ?? 0))[Math.min(1, list.length - 1)].ID
+  }
+  const r = await get(`https://api.poly.pizza/v1.1/model/${id}`)
   if (!r.ok) throw new Error(`${slot}: ${r.status} ${await r.text()}`)
   const m = await r.json()
   const glb = await fetch(m.Download)

@@ -6,11 +6,11 @@ import * as THREE from 'three'
 import { clsx } from 'clsx'
 import { Box, Camera, Crosshair, Eye, Palette, Radar, Video } from 'lucide-react'
 import { api } from '../lib/api'
-import { ROBOT_COLOR } from '../lib/types'
+import { CROP_COLORS, ROBOT_COLOR } from '../lib/types'
 import { worldApi, type WorldConfig } from '../lib/world'
 import { fieldDirty, fieldVisuals, liveRegistry, sectionOverrides, useLive } from '../store/live'
 import { sectionColor } from '../lib/sectionColor'
-import { useUI } from '../store/ui'
+import { useUI, type DrawPurpose } from '../store/ui'
 import { CommandBar } from '../components/CommandBar'
 import { Legend } from '../components/Legend'
 import { ZonesPanel } from '../components/ZonesPanel'
@@ -31,9 +31,14 @@ THREE.Object3D.DEFAULT_UP.set(0, 0, 1)
 type Style = 'lowpoly' | 'satellite'
 interface Engine { world: WorldConfig; rig: CameraRig; bodies: Map<string, RobotBody>; farm: FarmScene; terrain: THREE.Mesh; obstacles: THREE.Group | null; scene: THREE.Scene; origin: Origin; groundAt: (x: number, y: number) => number; restyle: (s: Style) => Promise<void>; lidar: Lidar | null; lidarFor: string | null; makeLidar: (robotId: string) => void; dropLidar: () => void }
 
+type ZoneKind = Exclude<DrawPurpose, 'boundary'>
+interface DrawApi { start(kind: ZoneKind): void; finish(): void; cancel(): void }
+
 /** `rts`: the Operations view. Left click selects a robot (ctrl/shift adds), right click sends the
  * selection there, shift+right click adds a route waypoint (then Go / Patrol in the command bar),
- * an armed task is dropped onto a bed section, hovering a section shows what is growing there. */
+ * an armed task is dropped onto a bed section, hovering a section shows what is growing there.
+ * Zones are drawn here too: corners clicked on the ground, Enter or a double click to close.
+ * A planned (not yet live) farm is shown as a preview of its layout with the crop at mid-season. */
 export function Twin3D({ rts = false }: { rts?: boolean }) {
   const farm = useUI((s) => s.farm)
   const selectedRobot = useUI((s) => s.selectedRobot)
@@ -58,6 +63,8 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
   const lidarRef = useRef(true)
   const [physics, setPhysics] = useState(false)
   const [loaded, setLoaded] = useState<string | null>(null)   // farm id whose scene is built
+  const [drawing, setDrawing] = useState<{ kind: ZoneKind; n: number } | null>(null)
+  const drawApi = useRef<DrawApi | null>(null)
   const [error, setError] = useState('')
   const [stats, setStats] = useState({ fps: 0, tris: 0 })
   const mount = useRef<HTMLDivElement>(null)
@@ -70,13 +77,16 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
   const active = Object.values(fleet).filter((r) => r.active).sort((a, b) => a.id.localeCompare(b.id))
   const tracked = selectedRobot && fleet[selectedRobot]?.active ? selectedRobot : (active[0]?.id ?? null)
   const live = !!farm && farm.status === 'active'
-  const status = !live ? 'idle' : error ? 'error' : loaded === farm.id ? 'ready' : 'loading'
+  const planKey = farm?.plan?.layout ? `${farm.plan.layout.sections}:${farm.plan.layout.cropped_pct}:${farm.crop_plan?.crop ?? ''}` : ''
+  const status = !farm?.plan ? 'idle' : error ? 'error' : loaded === farm.id ? 'ready' : 'loading'
   useEffect(() => { trackedRef.current = tracked; modeRef.current = mode; styleRef.current = style; lidarRef.current = lidarOn; rtsRef.current = rts })
 
   // keyboard: camera modes (ignored while typing)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement)?.tagName === 'INPUT' || e.metaKey || e.ctrlKey) return
+      if (e.key === 'Enter') { drawApi.current?.finish(); return }
+      if (e.key === 'Escape') { drawApi.current?.cancel(); return }
       const m = CAM_MODES.find((c) => c.key.toLowerCase() === e.key.toLowerCase())
       if (m) { setMode(m.value); engine.current?.rig.setMode(m.value) }
     }
@@ -86,7 +96,9 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
 
   useEffect(() => {
     const el = mount.current
-    if (!el || physics || !farm || farm.status !== 'active') return
+    if (!el || physics || !farm?.plan) return
+    const isLive = farm.status === 'active'
+    setLoaded(null)
     let cancelled = false
     let raf = 0
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
@@ -104,7 +116,9 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
 
     const init = async () => {
       const [world, grid, visuals, analysis] = await Promise.all([
-        worldApi.active(), worldApi.terrain().catch(() => null), worldApi.fieldState().catch(() => ({}) as Record<string, number[]>),
+        isLive ? worldApi.active() : (api.world(farm.id) as Promise<WorldConfig>),
+        isLive ? worldApi.terrain().catch(() => null) : Promise.resolve(null),
+        isLive ? worldApi.fieldState().catch(() => ({}) as Record<string, number[]>) : Promise.resolve({} as Record<string, number[]>),
         worldApi.analysis(farm.id).catch(() => null),
       ])
       if (cancelled) return
@@ -131,8 +145,8 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       const fs = buildFarm(world, groundAt)
       scene.add(fs.group)
       for (const [id, v] of Object.entries(visuals)) fs.setSection(id, v)
-      for (const [id, v] of fieldVisuals) fs.setSection(id, v)
-      fieldDirty.clear()
+      if (isLive) { for (const [id, v] of fieldVisuals) fs.setSection(id, v); fieldDirty.clear() }
+      else for (const sec of world.sections) { const c = new THREE.Color(CROP_COLORS[sec.crop] ?? '#8fd17a'); fs.setSection(sec.id, [0.5, c.r, c.g, c.b, 0]) }  // preview: mid-season
       for (const r of world.robots) {
         const body = createRobot(r.type)
         body.group.position.set(r.x, r.y, groundAt(r.x, r.y) + (r.type === 'scout_uav' ? r.z : 0))
@@ -180,8 +194,8 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       if (document.hidden) return
       const dt = Math.min(0.1, (now - last) / 1000); last = now
       const e = engine.current!
-      // robots: interpolate between the last two telemetry samples (same as the 2D map)
-      for (const r of liveRegistry.values()) {
+      // robots: interpolate between the last two telemetry samples (a planned farm shows them parked at the yard)
+      for (const r of isLive ? liveRegistry.values() : []) {
         let body = e.bodies.get(r.id)
         if (!body) { body = createRobot(r.type); body.group.userData.robotId = r.id; e.bodies.set(r.id, body); e.scene.add(body.group) }
         const k = Math.min(1, Math.max(0, (now - r.tPrev) / Math.max(1, r.tNext - r.tPrev)))
@@ -192,7 +206,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
         body.group.rotation.z = heading
         animateRobot(body, dt, r.speed, airborne && r.z > 0.5, r.status, now, r.id === trackedRef.current)
       }
-      if (fieldDirty.size) { for (const id of fieldDirty) { const v = fieldVisuals.get(id); if (v) e.farm.setSection(id, v) } fieldDirty.clear() }
+      if (isLive && fieldDirty.size) { for (const id of fieldDirty) { const v = fieldVisuals.get(id); if (v) e.farm.setSection(id, v) } fieldDirty.clear() }
       e.farm.group.traverse((o) => { if (o.userData.spin) o.rotation.y += dt * 1.2 })
       if (beaconRef.current) { const b = beaconRef.current; const age = (now - b.userData.t0) / 1000; b.position.z = b.userData.z + 1.2 + 0.3 * Math.sin(now / 150); if (age > 4) { e.scene.remove(b); disposeObject(b); beaconRef.current = null } }
       if (now - lastSun > 5000) {
@@ -249,8 +263,56 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       if (o.weeds) bits.push('weeds')
       return bits.join(' · ')
     }
+    // zone drawing: corners on the ground, a line between them, closed with Enter or a double click
+    let drawKind: ZoneKind | null = null
+    const drawPts: THREE.Vector3[] = []
+    const redrawDraw = () => {
+      const e = engine.current
+      if (!e) return
+      const old = e.scene.getObjectByName('draw')
+      if (old) { e.scene.remove(old); disposeObject(old) }
+      if (!drawKind) return
+      const g = new THREE.Group(); g.name = 'draw'
+      const colour = drawKind === 'keepout' ? 0xf06464 : 0xe2b44a
+      for (const p of drawPts) {
+        const m = new THREE.Mesh(new THREE.CylinderGeometry(0.7, 0.7, 0.3, 12), new THREE.MeshBasicMaterial({ color: colour }))
+        m.rotation.x = Math.PI / 2; m.position.set(p.x, p.y, p.z + 0.3)
+        g.add(m)
+      }
+      if (drawPts.length > 1) {
+        const pts = [...drawPts, drawPts[0]].map((p) => new THREE.Vector3(p.x, p.y, p.z + 0.35))
+        g.add(new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineBasicMaterial({ color: colour })))
+      }
+      e.scene.add(g)
+    }
+    const clearDraw = () => {
+      drawKind = null; drawPts.length = 0; redrawDraw()
+      setDrawing(null); useUI.getState().setDrawPurpose('boundary'); renderer.domElement.style.cursor = ''
+    }
+    drawApi.current = {
+      start: (kind) => { drawKind = kind; drawPts.length = 0; redrawDraw(); setDrawing({ kind, n: 0 }); useUI.getState().setDrawPurpose(kind); renderer.domElement.style.cursor = 'crosshair' },
+      cancel: clearDraw,
+      finish: async () => {
+        const e = engine.current
+        if (!drawKind || !e) return
+        const pts = drawPts.slice()
+        if (pts.length > 1 && pts[pts.length - 1].distanceTo(pts[pts.length - 2]) < 0.5) pts.pop()   // the double click's second click
+        if (pts.length < 3) { notify('A zone needs at least 3 corners', 'err'); return }
+        const kind = drawKind
+        const ring = pts.map((p) => { const [lat, lng] = e.origin.toLatLng(p.x, p.y); return [lng, lat] })
+        ring.push(ring[0])
+        clearDraw()
+        const n = useLive.getState().zones.filter((z) => z.kind === kind).length + 1
+        try {
+          await api.createZone({ kind, name: kind === 'keepout' ? `Keep-out ${n}` : `Slow zone ${n}`, polygon: ring, speed_mps: kind === 'slow' ? 0.8 : undefined })
+          notify(kind === 'keepout' ? 'Keep-out zone added: routes now go round it' : 'Slow zone added (0.8 m/s)', 'ok')
+        } catch (err) { notify((err as Error).message, 'err') }
+      },
+    }
+    const onDouble = () => { if (drawKind) drawApi.current?.finish() }
     let hoverT = 0
     const onMove = (ev: PointerEvent) => {
+      if (drawKind) { renderer.domElement.style.cursor = 'crosshair'; return }
       if (!rtsRef.current || !engine.current || performance.now() - hoverT < 120) return
       hoverT = performance.now()
       const { section, robot } = castAt(ev)
@@ -266,6 +328,8 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       down = null
       const ui = useUI.getState()
       const { robot, point, section } = castAt(ev)
+      if (drawKind) { if (point) { drawPts.push(point.clone()); redrawDraw(); setDrawing({ kind: drawKind, n: drawPts.length }) } return }
+      if (!isLive) return   // a planned farm is a preview: nothing to command yet
       const multi = ev.ctrlKey || ev.metaKey || ev.shiftKey
       if (robot && !ui.dispatchArm) {
         if (!rtsRef.current) { select([robot], robot); return }
@@ -298,7 +362,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
     const onRightDown = (ev: PointerEvent) => { if (ev.button === 2) rightDown = { x: ev.clientX, y: ev.clientY } }
     const onContext = async (ev: MouseEvent) => {
       ev.preventDefault()
-      if (!rtsRef.current || !engine.current) return
+      if (!rtsRef.current || !engine.current || drawKind || !isLive) return
       if (rightDown && Math.hypot(ev.clientX - rightDown.x, ev.clientY - rightDown.y) > 5) { rightDown = null; return }  // a pan, not an order
       rightDown = null
       const ui = useUI.getState()
@@ -318,6 +382,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
     renderer.domElement.addEventListener('pointerup', onUp)
     renderer.domElement.addEventListener('pointermove', onMove)
     renderer.domElement.addEventListener('contextmenu', onContext)
+    renderer.domElement.addEventListener('dblclick', onDouble)
     init().catch((err) => { if (!cancelled) setError((err as Error).message) })
 
     return () => {
@@ -329,7 +394,10 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       renderer.domElement.removeEventListener('pointerup', onUp)
       renderer.domElement.removeEventListener('pointermove', onMove)
       renderer.domElement.removeEventListener('contextmenu', onContext)
+      renderer.domElement.removeEventListener('dblclick', onDouble)
+      drawApi.current = null
       useUI.getState().setHoverInfo(null)
+      useUI.getState().setDrawPurpose('boundary')
       const e = engine.current
       if (e) { disposeObject(e.scene); e.rig.dispose() }
       engine.current = null
@@ -338,7 +406,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       renderer.forceContextLoss()
       el.removeChild(renderer.domElement)
     }
-  }, [farm?.id, farm?.status, physics])  // eslint-disable-line react-hooks/exhaustive-deps
+  }, [farm?.id, farm?.status, planKey, physics])  // eslint-disable-line react-hooks/exhaustive-deps
 
   // keep-out (red) and slow (amber) zones as translucent prisms
   useEffect(() => {
@@ -415,11 +483,11 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       {status !== 'ready' && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-bg/80 text-center text-xs text-fg-3">
           {status === 'loading' && <><span className="h-5 w-5 animate-spin rounded-full border-2 border-leaf border-t-transparent" />Building the farm from the world model and satellite imagery…</>}
-          {status === 'idle' && <><Box size={22} /><span className="text-sm text-fg-2">No live farm</span>Activate a farm in the Farm view; the 3D twin builds itself from its layout.</>}
+          {status === 'idle' && <><Box size={22} /><span className="text-sm text-fg-2">No farm layout yet</span>Draw a field and optimise its layout in the Farm view; the 3D twin builds itself from the plan.</>}
           {status === 'error' && <><span className="text-sm text-alert">The 3D twin could not load</span>{error}</>}
         </div>)}
       <div className="pointer-events-none absolute left-2 top-2 flex items-center gap-1.5 rounded bg-bg/80 px-2 py-1 text-[10px] text-fg-2">
-        <Box size={11} className="text-sky" />3D twin · {CAM_MODES.find((c) => c.value === mode)?.label}{(mode === 'follow' || mode === 'pov') && tracked ? ` · ${tracked}` : ''}
+        <Box size={11} className="text-sky" />{live ? '3D twin' : 'Planned layout · preview'} · {CAM_MODES.find((c) => c.value === mode)?.label}{(mode === 'follow' || mode === 'pov') && tracked ? ` · ${tracked}` : ''}
       </div>
       <div className="absolute right-2 top-2 flex items-center gap-1 rounded-md border border-line bg-bg/85 p-1 text-[10px]">
         <Palette size={11} className="ml-1 text-fg-3" />
@@ -429,19 +497,21 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
         <Camera size={11} className="text-fg-3" />
         <Segmented<CamMode> size="xs" value={mode} onChange={(m) => { setMode(m); engine.current?.rig.setMode(m) }}
           options={CAM_MODES.map((c) => ({ value: c.value, label: c.label, title: `${c.label} camera (${c.key})` }))} />
-        <span className="mx-1 h-4 w-px bg-line" />
-        <Eye size={11} className="text-fg-3" />
-        {active.map((r) => <button key={r.id} className={clsx('rounded px-1.5 py-0.5', tracked === r.id ? 'bg-leaf-2/20 text-leaf' : 'text-fg-2 hover:bg-line')} onClick={() => pick(r.id)}>{r.id}</button>)}
+        {live && <><span className="mx-1 h-4 w-px bg-line" />
+        <Eye size={11} className="text-fg-3" /></>}
+        {live && active.map((r) => <button key={r.id} className={clsx('rounded px-1.5 py-0.5', tracked === r.id ? 'bg-leaf-2/20 text-leaf' : 'text-fg-2 hover:bg-line')} onClick={() => pick(r.id)}>{r.id}</button>)}
         <span className="mx-1 h-4 w-px bg-line" />
         <button className={clsx('rounded px-1.5 py-0.5', lidarOn ? 'bg-leaf-2/20 text-leaf' : 'text-fg-2 hover:bg-line')} title="Simulated LiDAR around the tracked robot (follow and POV views)" onClick={() => setLidarOn((v) => !v)}><Radar size={11} className="mr-1 inline" />LiDAR</button>
         {rosLive && <><span className="mx-1 h-4 w-px bg-line" /><button className="rounded px-1.5 py-0.5 text-fg-2 hover:bg-line" title="Webots' own camera (video stream)" onClick={() => setPhysics(true)}><Video size={11} className="mr-1 inline" />physics camera</button></>}
       </div>
-      {rts && status === 'ready' && <div className="pointer-events-none absolute left-2 top-9 z-10"><Legend compact /></div>}
-      {rts && status === 'ready' && <ZonesPanel className="right-2 top-12" onDraw={(p) => { const ui = useUI.getState(); ui.setDrawPurpose(p); ui.setPendingDraw(true); ui.setOpsMode('map'); notify('Draw the zone on the map: click the corners, double-click to close', 'info') }} />}
+      {status === 'ready' && <div className="pointer-events-none absolute left-2 top-9 z-10"><Legend compact /></div>}
+      {rts && live && status === 'ready' && <ZonesPanel className="right-2 top-12" onDraw={(p) => { if (p !== 'boundary') drawApi.current?.start(p) }} />}
+      {drawing && <div className="pointer-events-none absolute left-1/2 top-9 z-20 -translate-x-1/2 rounded-md border bg-bg/90 px-3 py-1.5 text-xs" style={{ borderColor: drawing.kind === 'keepout' ? '#f06464' : '#e2b44a' }}>
+        Drawing a <b>{drawing.kind === 'keepout' ? 'keep-out' : 'slow'} zone</b> · {drawing.n} corner{drawing.n === 1 ? '' : 's'} · click the ground · <span className="kbd">Enter</span> or double-click to finish · <span className="kbd">Esc</span> cancels</div>}
       {rts && dispatchArm && <div className="pointer-events-none absolute left-1/2 top-9 z-20 -translate-x-1/2 rounded-md border border-leaf-2 bg-bg/90 px-3 py-1.5 text-xs text-leaf">Click a bed section for <b>{dispatchArm.robotId}</b> · {dispatchArm.kind} <span className="kbd ml-2">Esc</span></div>}
       {rts && !dispatchArm && hoverInfo && <div className="pointer-events-none absolute left-1/2 top-9 z-20 -translate-x-1/2 rounded-md border border-line bg-bg/90 px-2.5 py-1 font-mono text-[11px] text-fg shadow-lg">{hoverInfo}</div>}
       {rts && <CommandBar />}
-      {trackedRobot && status === 'ready' && !(rts && selectedCount) && (
+      {live && trackedRobot && status === 'ready' && !(rts && selectedCount) && (
         <div className="absolute bottom-2 left-2 flex items-center gap-3 rounded-md border border-line bg-bg/85 px-3 py-1.5 text-[11px]">
           <span className="h-2 w-2 rounded-full" style={{ background: ROBOT_COLOR[trackedRobot.type] ?? '#fff' }} />
           <span className="font-semibold">{trackedRobot.name}</span><span className="text-fg-3">{trackedRobot.status}</span>
