@@ -6,7 +6,7 @@ import { api } from '../lib/api'
 import { useLive } from '../store/live'
 import { useUI, type DrawPurpose } from '../store/ui'
 
-export function ZonesPanel({ onDraw }: { onDraw: (purpose: DrawPurpose) => void }) {
+export function ZonesPanel({ onDraw, className }: { onDraw: (purpose: DrawPurpose) => void; className?: string }) {
   const zones = useLive((s) => s.zones)
   const notify = useUI((s) => s.notify)
   const purpose = useUI((s) => s.drawPurpose)
@@ -18,7 +18,7 @@ export function ZonesPanel({ onDraw }: { onDraw: (purpose: DrawPurpose) => void 
   }
   const drawing = purpose !== 'boundary'
   return (
-    <div className="pointer-events-auto absolute right-3 top-3 z-20 w-[240px] rounded-lg border border-line bg-panel/95 text-xs shadow-lg backdrop-blur">
+    <div className={clsx('pointer-events-auto absolute z-20 w-[240px] rounded-lg border border-line bg-panel/95 text-xs shadow-lg backdrop-blur', className ?? 'right-3 top-3')}>
       <button className="flex w-full items-center gap-2 px-3 py-2 text-left" onClick={() => setOpen((o) => !o)} aria-expanded={open}>
         <Ban size={13} className="text-alert" /><span className="font-medium">Zones</span>
         <span className="ml-auto text-fg-3">{zones.length ? `${zones.filter((z) => z.kind === 'keepout').length} keep-out · ${zones.filter((z) => z.kind === 'slow').length} slow` : 'none'}</span>

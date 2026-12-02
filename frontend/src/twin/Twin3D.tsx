@@ -7,9 +7,13 @@ import { clsx } from 'clsx'
 import { Box, Camera, Crosshair, Eye, Palette, Radar, Video } from 'lucide-react'
 import { api } from '../lib/api'
 import { ROBOT_COLOR } from '../lib/types'
-import { worldApi } from '../lib/world'
+import { worldApi, type WorldConfig } from '../lib/world'
 import { fieldDirty, fieldVisuals, liveRegistry, sectionOverrides, useLive } from '../store/live'
+import { sectionColor } from '../lib/sectionColor'
 import { useUI } from '../store/ui'
+import { CommandBar } from '../components/CommandBar'
+import { Legend } from '../components/Legend'
+import { ZonesPanel } from '../components/ZonesPanel'
 import { useWorld } from '../store/world'
 import { Segmented } from '../components/ui'
 import { WebotsView } from '../components/WebotsView'
@@ -25,12 +29,23 @@ import { buildTerrain, heightSampler } from './terrain'
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1)
 
 type Style = 'lowpoly' | 'satellite'
-interface Engine { rig: CameraRig; bodies: Map<string, RobotBody>; farm: FarmScene; terrain: THREE.Mesh; obstacles: THREE.Group | null; scene: THREE.Scene; origin: Origin; groundAt: (x: number, y: number) => number; restyle: (s: Style) => Promise<void>; lidar: Lidar | null; lidarFor: string | null; makeLidar: (robotId: string) => void; dropLidar: () => void }
+interface Engine { world: WorldConfig; rig: CameraRig; bodies: Map<string, RobotBody>; farm: FarmScene; terrain: THREE.Mesh; obstacles: THREE.Group | null; scene: THREE.Scene; origin: Origin; groundAt: (x: number, y: number) => number; restyle: (s: Style) => Promise<void>; lidar: Lidar | null; lidarFor: string | null; makeLidar: (robotId: string) => void; dropLidar: () => void }
 
-export function Twin3D() {
+/** `rts`: the Operations view. Left click selects a robot (ctrl/shift adds), right click sends the
+ * selection there, shift+right click adds a route waypoint (then Go / Patrol in the command bar),
+ * an armed task is dropped onto a bed section, hovering a section shows what is growing there. */
+export function Twin3D({ rts = false }: { rts?: boolean }) {
   const farm = useUI((s) => s.farm)
   const selectedRobot = useUI((s) => s.selectedRobot)
   const select = useUI((s) => s.select)
+  const layer = useUI((s) => s.layer)
+  const route = useUI((s) => s.route)
+  const routeLoop = useUI((s) => s.routeLoop)
+  const dispatchArm = useUI((s) => s.dispatchArm)
+  const hoverInfo = useUI((s) => s.hoverInfo)
+  const selectedCount = useUI((s) => s.selected.length)
+  const cellVersion = useLive((s) => s.cellVersion)
+  const rtsRef = useRef(rts)
   const notify = useUI((s) => s.notify)
   const fleet = useLive((s) => s.fleet)
   const bridge = useLive((s) => s.bridge)
@@ -56,7 +71,7 @@ export function Twin3D() {
   const tracked = selectedRobot && fleet[selectedRobot]?.active ? selectedRobot : (active[0]?.id ?? null)
   const live = !!farm && farm.status === 'active'
   const status = !live ? 'idle' : error ? 'error' : loaded === farm.id ? 'ready' : 'loading'
-  useEffect(() => { trackedRef.current = tracked; modeRef.current = mode; styleRef.current = style; lidarRef.current = lidarOn })
+  useEffect(() => { trackedRef.current = tracked; modeRef.current = mode; styleRef.current = style; lidarRef.current = lidarOn; rtsRef.current = rts })
 
   // keyboard: camera modes (ignored while typing)
   useEffect(() => {
@@ -152,7 +167,7 @@ export function Twin3D() {
         e.scene.add(lidar.points, lidar.boxes, lidar.labels)
         e.lidar = lidar; e.lidarFor = robotId
       }
-      engine.current = { rig, bodies, farm: fs, terrain, obstacles, scene, origin, groundAt, restyle, lidar: null, lidarFor: null, makeLidar, dropLidar }
+      engine.current = { world, rig, bodies, farm: fs, terrain, obstacles, scene, origin, groundAt, restyle, lidar: null, lidarFor: null, makeLidar, dropLidar }
       setError('')
       setLoaded(farm.id)
       loop(performance.now())
@@ -207,34 +222,102 @@ export function Twin3D() {
 
     const onResize = () => { const w = el.clientWidth, h = el.clientHeight; renderer.setSize(w, h); rig.camera.aspect = w / Math.max(1, h); rig.camera.updateProjectionMatrix() }
     const ro = new ResizeObserver(onResize); ro.observe(el)
-    const onDown = (ev: PointerEvent) => { down = { x: ev.clientX, y: ev.clientY } }
-    const onUp = (ev: PointerEvent) => {
-      const e = engine.current
-      if (!down || !e || Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 5 || ev.button !== 0) { down = null; return }
-      down = null
+    const castAt = (ev: { clientX: number; clientY: number }) => {
+      const e = engine.current!
       const rect = renderer.domElement.getBoundingClientRect()
       pointer.set(((ev.clientX - rect.left) / rect.width) * 2 - 1, -((ev.clientY - rect.top) / rect.height) * 2 + 1)
       raycaster.setFromCamera(pointer, e.rig.camera)
-      const hitRobot = raycaster.intersectObjects([...e.bodies.values()].map((b) => b.group), true)[0]
-      if (hitRobot) {
-        let o: THREE.Object3D | null = hitRobot.object
-        while (o && !o.userData.robotId) o = o.parent
-        if (o?.userData.robotId) { select([o.userData.robotId], o.userData.robotId); return }
-      }
+      let robot: string | null = null
+      const hr = raycaster.intersectObjects([...e.bodies.values()].map((b) => b.group), true)[0]
+      if (hr) { let o: THREE.Object3D | null = hr.object; while (o && !o.userData.robotId) o = o.parent; robot = (o?.userData.robotId as string) ?? null }
       const hit = raycaster.intersectObjects([e.farm.beds, e.terrain], false)[0]
-      if (!hit || !trackedRef.current) return
-      const id = trackedRef.current
-      const [lat, lng] = e.origin.toLatLng(hit.point.x, hit.point.y)
-      const beacon = new THREE.Mesh(new THREE.ConeGeometry(0.6, 1.6, 8), new THREE.MeshBasicMaterial({ color: ROBOT_COLOR[fleet[id]?.type ?? ''] ?? '#7ce38b' }))
-      beacon.rotation.x = Math.PI / 2; beacon.position.set(hit.point.x, hit.point.y, hit.point.z + 1.2); beacon.userData = { t0: performance.now(), z: hit.point.z }
+      const section = hit && hit.object === e.farm.beds && hit.instanceId !== undefined ? e.world.sections[hit.instanceId] : null
+      return { robot, point: hit?.point ?? null, section }
+    }
+    const dropBeacon = (p: THREE.Vector3, colour: string) => {
+      const e = engine.current!
+      const beacon = new THREE.Mesh(new THREE.ConeGeometry(0.6, 1.6, 8), new THREE.MeshBasicMaterial({ color: colour }))
+      beacon.rotation.x = Math.PI / 2; beacon.position.set(p.x, p.y, p.z + 1.2); beacon.userData = { t0: performance.now(), z: p.z }
       if (beaconRef.current) { e.scene.remove(beaconRef.current); disposeObject(beaconRef.current) }
       beaconRef.current = beacon; e.scene.add(beacon)
+    }
+    const sectionText = (sec: WorldConfig['sections'][number]) => {
+      const o = sectionOverrides.get(sec.id) ?? {}
+      const bits = [sec.id, sec.crop, String(o.state ?? 'fallow')]
+      if (o.ndvi != null) bits.push(`NDVI ${Number(o.ndvi).toFixed(2)}`)
+      if (o.moisture != null) bits.push(`water ${Math.round(Number(o.moisture) * 100)}%`)
+      if (o.weeds) bits.push('weeds')
+      return bits.join(' · ')
+    }
+    let hoverT = 0
+    const onMove = (ev: PointerEvent) => {
+      if (!rtsRef.current || !engine.current || performance.now() - hoverT < 120) return
+      hoverT = performance.now()
+      const { section, robot } = castAt(ev)
+      const ui = useUI.getState()
+      const text = robot ? `${robot} · ${fleet[robot]?.name ?? ''}` : section ? sectionText(section) : null
+      if (text !== ui.hoverInfo) ui.setHoverInfo(text)
+      renderer.domElement.style.cursor = ui.dispatchArm ? 'crosshair' : robot ? 'pointer' : ''
+    }
+    const onDown = (ev: PointerEvent) => { down = { x: ev.clientX, y: ev.clientY } }
+    const onUp = async (ev: PointerEvent) => {
+      const e = engine.current
+      if (!down || !e || Math.hypot(ev.clientX - down.x, ev.clientY - down.y) > 5 || ev.button !== 0) { down = null; return }
+      down = null
+      const ui = useUI.getState()
+      const { robot, point, section } = castAt(ev)
+      const multi = ev.ctrlKey || ev.metaKey || ev.shiftKey
+      if (robot && !ui.dispatchArm) {
+        if (!rtsRef.current) { select([robot], robot); return }
+        if (multi) ui.toggleSelect(robot); else ui.selectRobot(robot === ui.selectedRobot && ui.selected.length === 1 ? null : robot)
+        return
+      }
+      if (!point) return
+      const [lat, lng] = e.origin.toLatLng(point.x, point.y)
+      if (rtsRef.current) {
+        if (ui.dispatchArm) {  // an armed task lands on the bed section (or the ground for goto)
+          const { robotId, kind } = ui.dispatchArm
+          try {
+            const m = await api.dispatch(robotId, section && kind !== 'goto' ? { kind, target_section: section.id } : { kind, lat, lng })
+            notify(`${robotId} → ${m.kind}${section ? ` · section ${section.id}` : ''}${m.waypoints ? ` · ${m.waypoints.length} on-track waypoints` : ''}`, 'ok')
+            dropBeacon(point, ROBOT_COLOR[fleet[robotId]?.type ?? ''] ?? '#7ce38b')
+          } catch (err) { notify((err as Error).message, 'err') }
+          ui.armDispatch(null)
+        } else if (section) ui.setHoverInfo(sectionText(section))
+        return
+      }
+      // plain 3D twin: a click on the ground sends the tracked robot there
+      if (!trackedRef.current) return
+      const id = trackedRef.current
+      dropBeacon(point, ROBOT_COLOR[fleet[id]?.type ?? ''] ?? '#7ce38b')
       api.route(id, { waypoints: [{ lat, lng }], loop: false, kind: 'goto', note: '3D twin click' })
         .then((m) => notify(`${id} → ${m.waypoints?.length ?? 1} on-track waypoint${(m.waypoints?.length ?? 1) === 1 ? '' : 's'}`, 'ok'))
         .catch((err) => notify((err as Error).message, 'err'))
     }
+    let rightDown: { x: number; y: number } | null = null
+    const onRightDown = (ev: PointerEvent) => { if (ev.button === 2) rightDown = { x: ev.clientX, y: ev.clientY } }
+    const onContext = async (ev: MouseEvent) => {
+      ev.preventDefault()
+      if (!rtsRef.current || !engine.current) return
+      if (rightDown && Math.hypot(ev.clientX - rightDown.x, ev.clientY - rightDown.y) > 5) { rightDown = null; return }  // a pan, not an order
+      rightDown = null
+      const ui = useUI.getState()
+      if (!ui.selected.length) return
+      const { point } = castAt(ev)
+      if (!point) return
+      const [lat, lng] = engine.current.origin.toLatLng(point.x, point.y)
+      if (ev.shiftKey) { ui.addRoutePoint({ lat, lng }); return }
+      dropBeacon(point, '#7ce38b')
+      for (const rid of ui.selected) {
+        try { await api.dispatch(rid, { kind: 'goto', lat, lng }) } catch (err) { notify(`${rid}: ${(err as Error).message}`, 'err') }
+      }
+      notify(`Move → ${ui.selected.join(', ')}`, 'ok')
+    }
     renderer.domElement.addEventListener('pointerdown', onDown)
+    renderer.domElement.addEventListener('pointerdown', onRightDown)
     renderer.domElement.addEventListener('pointerup', onUp)
+    renderer.domElement.addEventListener('pointermove', onMove)
+    renderer.domElement.addEventListener('contextmenu', onContext)
     init().catch((err) => { if (!cancelled) setError((err as Error).message) })
 
     return () => {
@@ -242,7 +325,11 @@ export function Twin3D() {
       cancelAnimationFrame(raf)
       ro.disconnect()
       renderer.domElement.removeEventListener('pointerdown', onDown)
+      renderer.domElement.removeEventListener('pointerdown', onRightDown)
       renderer.domElement.removeEventListener('pointerup', onUp)
+      renderer.domElement.removeEventListener('pointermove', onMove)
+      renderer.domElement.removeEventListener('contextmenu', onContext)
+      useUI.getState().setHoverInfo(null)
       const e = engine.current
       if (e) { disposeObject(e.scene); e.rig.dispose() }
       engine.current = null
@@ -274,6 +361,43 @@ export function Twin3D() {
     }
     e.scene.add(g)
   }, [zones, loaded])
+
+  // map layers on the beds: a metric colour on top of the crop look (the 'state' layer is the crop itself)
+  useEffect(() => {
+    const e = engine.current
+    if (!e || !loaded) return
+    for (const sec of e.world.sections) e.farm.setColor(sec.id, layer === 'state' ? null : sectionColor(layer, { ...sec, ...(sectionOverrides.get(sec.id) ?? {}) }))
+  }, [layer, cellVersion, loaded])
+
+  // the route being built (shift+right click): the backend's on-track preview, drawn on the ground
+  useEffect(() => {
+    const e = engine.current
+    if (!e || !loaded) return
+    const old = e.scene.getObjectByName('route')
+    if (old) { e.scene.remove(old); disposeObject(old) }
+    if (!rts || !route.length) return
+    let cancelled = false
+    const g = new THREE.Group(); g.name = 'route'
+    const marker = (lat: number, lng: number, n: number) => {
+      const [x, y] = e.origin.toXY(lat, lng)
+      const m = new THREE.Mesh(new THREE.CylinderGeometry(0.9, 0.9, 0.3, 12), new THREE.MeshBasicMaterial({ color: 0x7ce38b }))
+      m.rotation.x = Math.PI / 2; m.position.set(x, y, e.groundAt(x, y) + 0.4); m.userData.label = `waypoint ${n}`
+      g.add(m)
+    }
+    route.forEach((p, i) => marker(p.lat, p.lng, i + 1))
+    e.scene.add(g)
+    const robot = selectedRobot
+    if (!robot) return
+    api.routePreview(robot, { waypoints: route, loop: routeLoop }).then((f) => {
+      if (cancelled || !engine.current) return
+      const pts = f.geometry.coordinates.map(([lng, lat]) => { const [x, y] = e.origin.toXY(lat, lng); return new THREE.Vector3(x, y, e.groundAt(x, y) + 0.35) })
+      if (pts.length < 2) return
+      const line = new THREE.Line(new THREE.BufferGeometry().setFromPoints(pts), new THREE.LineDashedMaterial({ color: 0x7ce38b, dashSize: 1.2, gapSize: 0.8, linewidth: 1 }))
+      line.computeLineDistances()
+      g.add(line)
+    }).catch(() => {})
+    return () => { cancelled = true }
+  }, [route, routeLoop, selectedRobot, rts, loaded])
 
   const pick = (id: string) => select([id], id)
   const trackedRobot = tracked ? fleet[tracked] : null
@@ -312,14 +436,19 @@ export function Twin3D() {
         <button className={clsx('rounded px-1.5 py-0.5', lidarOn ? 'bg-leaf-2/20 text-leaf' : 'text-fg-2 hover:bg-line')} title="Simulated LiDAR around the tracked robot (follow and POV views)" onClick={() => setLidarOn((v) => !v)}><Radar size={11} className="mr-1 inline" />LiDAR</button>
         {rosLive && <><span className="mx-1 h-4 w-px bg-line" /><button className="rounded px-1.5 py-0.5 text-fg-2 hover:bg-line" title="Webots' own camera (video stream)" onClick={() => setPhysics(true)}><Video size={11} className="mr-1 inline" />physics camera</button></>}
       </div>
-      {trackedRobot && status === 'ready' && (
+      {rts && status === 'ready' && <div className="pointer-events-none absolute left-2 top-9 z-10"><Legend compact /></div>}
+      {rts && status === 'ready' && <ZonesPanel className="right-2 top-12" onDraw={(p) => { const ui = useUI.getState(); ui.setDrawPurpose(p); ui.setPendingDraw(true); ui.setOpsMode('map'); notify('Draw the zone on the map: click the corners, double-click to close', 'info') }} />}
+      {rts && dispatchArm && <div className="pointer-events-none absolute left-1/2 top-9 z-20 -translate-x-1/2 rounded-md border border-leaf-2 bg-bg/90 px-3 py-1.5 text-xs text-leaf">Click a bed section for <b>{dispatchArm.robotId}</b> · {dispatchArm.kind} <span className="kbd ml-2">Esc</span></div>}
+      {rts && !dispatchArm && hoverInfo && <div className="pointer-events-none absolute left-1/2 top-9 z-20 -translate-x-1/2 rounded-md border border-line bg-bg/90 px-2.5 py-1 font-mono text-[11px] text-fg shadow-lg">{hoverInfo}</div>}
+      {rts && <CommandBar />}
+      {trackedRobot && status === 'ready' && !(rts && selectedCount) && (
         <div className="absolute bottom-2 left-2 flex items-center gap-3 rounded-md border border-line bg-bg/85 px-3 py-1.5 text-[11px]">
           <span className="h-2 w-2 rounded-full" style={{ background: ROBOT_COLOR[trackedRobot.type] ?? '#fff' }} />
           <span className="font-semibold">{trackedRobot.name}</span><span className="text-fg-3">{trackedRobot.status}</span>
           <span className="mono text-fg-2">{(liveRegistry.get(trackedRobot.id)?.speed ?? 0).toFixed(1)} m/s</span>
           <span className="mono text-fg-2">{Math.round(trackedRobot.battery_pct)}%</span>
           {trackedRobot.current_mission_id && <span className="mono text-fg-3">mission</span>}
-          <span className="flex items-center gap-1 text-fg-3"><Crosshair size={11} />click the ground to send it there</span>
+          <span className="flex items-center gap-1 text-fg-3"><Crosshair size={11} />{rts ? 'click a unit · right-click the ground to move it · shift+right-click for waypoints' : 'click the ground to send it there'}</span>
         </div>)}
       {lidarOn && (mode === 'follow' || mode === 'pov') && status === 'ready' && (
         <div className="pointer-events-none absolute right-2 top-12 flex flex-col items-end gap-1.5">

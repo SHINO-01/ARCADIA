@@ -12,6 +12,7 @@ export interface FarmScene {
   sectionIndex: Map<string, number>
   ground: Float32Array          // ground height under each section centre
   setSection(id: string, visual: number[]): void
+  setColor(id: string, color: string | null): void   // a layer colour on top of the crop look (null = back to the crop)
 }
 
 const BED_MIN_H = 0.05
@@ -28,6 +29,8 @@ export function buildFarm(world: WorldConfig, groundAt: (x: number, y: number) =
   const weeds = new THREE.InstancedMesh(new THREE.ConeGeometry(0.3, 0.7, 5), new THREE.MeshLambertMaterial({ color: 0xc9ff5a }), n)
   const sectionIndex = new Map<string, number>()
   const ground = new Float32Array(n)
+  const override = new Map<string, THREE.Color>()
+  const lastVisual = new Map<string, number[]>()
   world.sections.forEach((sec, i) => {
     sectionIndex.set(sec.id, i)
     ground[i] = groundAt(sec.x, sec.y)
@@ -133,12 +136,13 @@ export function buildFarm(world: WorldConfig, groundAt: (x: number, y: number) =
   const setSection = (id: string, v: number[]) => {
     const i = sectionIndex.get(id)
     if (i === undefined || v.length < 5) return
+    lastVisual.set(id, v)
     const sec = world.sections[i]
     const h = Math.max(BED_MIN_H, v[0])
     _q.setFromAxisAngle(Z, sec.angle)
     _m.compose(_p.set(sec.x, sec.y, ground[i] + h / 2), _q, _s.set(sec.length, sec.width, h))
     beds.setMatrixAt(i, _m)
-    beds.setColorAt(i, _c.setRGB(v[1], v[2], v[3]))
+    beds.setColorAt(i, override.get(id) ?? _c.setRGB(v[1], v[2], v[3]))
     const w = v[4] ? 1 : 0
     _m.compose(_p.set(sec.x, sec.y, ground[i] + h + 0.3), _q, _s.set(w, w, w))
     weeds.setMatrixAt(i, _m)
@@ -146,7 +150,15 @@ export function buildFarm(world: WorldConfig, groundAt: (x: number, y: number) =
     if (beds.instanceColor) beds.instanceColor.needsUpdate = true
     weeds.instanceMatrix.needsUpdate = true
   }
-  return { group, beds, weeds, sectionIndex, ground, setSection }
+  const setColor = (id: string, color: string | null) => {
+    const i = sectionIndex.get(id)
+    if (i === undefined) return
+    if (color) override.set(id, new THREE.Color(color)); else override.delete(id)
+    const v = lastVisual.get(id)
+    beds.setColorAt(i, override.get(id) ?? (v ? _c.setRGB(v[1], v[2], v[3]) : _c.setRGB(0.46, 0.34, 0.2)))
+    if (beds.instanceColor) beds.instanceColor.needsUpdate = true
+  }
+  return { group, beds, weeds, sectionIndex, ground, setSection, setColor }
 }
 
 export function disposeObject(root: THREE.Object3D) {

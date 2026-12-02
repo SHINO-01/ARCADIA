@@ -47,6 +47,15 @@ export default function App() {
     return () => window.removeEventListener('keydown', onKey)
   }, [dispatchArm, armDispatch, farm, selected, select, view, setView, route, clearRoute, popRoutePoint, notify])
 
+  // a zone draw asked for from the 3D twin starts once the map is showing
+  const pendingDraw = useUI((s) => s.pendingDraw)
+  const opsMode = useUI((s) => s.opsMode)
+  useEffect(() => {
+    if (!pendingDraw || !mapSlot) return
+    const t = setTimeout(() => { mapRef.current?.startDraw(); useUI.getState().setPendingDraw(false) }, 250)
+    return () => clearTimeout(t)
+  }, [pendingDraw, mapSlot])
+
   // Keep the single map instance glued to the active view placeholder (MapSlot).
   const mapVisible = (view === 'plan' || view === 'ops') && !!mapSlot
   useEffect(() => {
@@ -88,8 +97,8 @@ export default function App() {
             }} />
             {view === 'plan' && farm?.plan && <div className="pointer-events-none absolute bottom-3 left-3 z-20"><Legend /></div>}
             {view === 'ops' && farm?.plan && <div className="pointer-events-none absolute left-3 top-3 z-20"><Legend compact /></div>}
-            {view === 'ops' && <CommandBar />}
-            {view === 'ops' && farm?.status === 'active' && <ZonesPanel onDraw={(p) => { useUI.getState().setDrawPurpose(p); mapRef.current?.startDraw() }} />}
+            {view === 'ops' && opsMode === 'map' && <CommandBar />}
+            {view === 'ops' && opsMode === 'map' && farm?.status === 'active' && <ZonesPanel onDraw={(p) => { useUI.getState().setDrawPurpose(p); mapRef.current?.startDraw() }} />}
             {view === 'plan' && onboarding && <Onboarding onClose={() => setOnboarding(false)}
               onLocate={(lng, lat) => mapRef.current?.flyTo(lng, lat, 15.5)}
               onDraw={() => { setOnboarding(false); mapRef.current?.startDraw() }} />}

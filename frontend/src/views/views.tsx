@@ -5,7 +5,7 @@ import { fmt } from '../lib/format'
 import { CROP_COLORS, type AuditRow } from '../lib/types'
 import { useLive } from '../store/live'
 import { useUI } from '../store/ui'
-import { Card, Chip, Empty, Kpi, Panel, Spark } from '../components/ui'
+import { Card, Chip, Empty, Kpi, Panel, Segmented, Spark } from '../components/ui'
 import { Legend, TimeChart } from '../components/charts'
 import { fmtDate, worldApi } from '../lib/world'
 import { useWorld } from '../store/world'
@@ -39,15 +39,22 @@ export function PlanView({ drawn, onStartDraw, onClearDraw }: { drawn: { feature
 /* ------------------------------------------------------------------ Operations */
 export function OpsView() {
   const feed = useLive((s) => s.feed)
+  const opsMode = useUI((s) => s.opsMode)
+  const setOpsMode = useUI((s) => s.setOpsMode)
   return (
     <div className="grid h-full gap-3 p-3" style={{ gridTemplateColumns: '300px 1fr' }}>
       <div className="flex min-h-0 flex-col gap-2">
+        <div className="flex items-center justify-between rounded-lg border border-line bg-panel px-3 py-1.5 text-[11px]">
+          <span className="text-fg-3">View</span>
+          <Segmented<'3d' | 'map'> size="xs" value={opsMode} onChange={setOpsMode}
+            options={[{ value: '3d', label: '3D twin', title: 'Low-poly 3D farm with the same unit controls' }, { value: 'map', label: 'Map', title: 'Satellite map: draw zones here' }]} />
+        </div>
         <FleetPanel />
         <div className="h-40 shrink-0"><Panel title="Live ticker" bodyClass="p-0">
           <ul className="divide-y divide-line/60">{feed.slice(0, 6).map((e) => <li key={e.id} className="flex items-center gap-2 px-3 py-1 text-[10px] text-fg-2"><span className="mono text-fg-3">{fmt.time(e.t / 1000)}</span><span className="font-medium">{e.kind}</span><span className="mono text-fg-3">{e.robot_id}</span></li>)}</ul>
         </Panel></div>
       </div>
-      <MapSlot />
+      {opsMode === 'map' ? <MapSlot /> : <div className="min-h-0"><Twin3D rts /></div>}
     </div>
   )
 }
