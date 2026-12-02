@@ -20,7 +20,7 @@ function inside(ring: Ring, x: number, y: number): boolean {
 /** Deterministic noise in [-1, 1] from a seed pair. */
 const noise = (a: number, b: number) => { const s = Math.sin(a * 12.9898 + b * 78.233) * 43758.5453; return (s - Math.floor(s)) * 2 - 1 }
 
-const GRASS = new THREE.Color(0x5f8a46), GRASS2 = new THREE.Color(0x7aa35a), SOIL = new THREE.Color(0x9a7a52), SOIL2 = new THREE.Color(0x7f6240)
+const GRASS = new THREE.Color(0x6b8a3c), GRASS2 = new THREE.Color(0x7d9a4a), SOIL = new THREE.Color(0xa39272), SOIL2 = new THREE.Color(0x978668)   // the field floor is the compacted tan between the dark tilled beds
 
 export function buildLowPolyTerrain(bounds: WorldConfig['terrain'], grid: TerrainGrid | null, field: Ring | null): THREE.Mesh {
   const width = bounds.max_x - bounds.min_x, height = bounds.max_y - bounds.min_y
@@ -38,7 +38,7 @@ export function buildLowPolyTerrain(bounds: WorldConfig['terrain'], grid: Terrai
     const cx = (p.getX(f) + p.getX(f + 1) + p.getX(f + 2)) / 3, cy = (p.getY(f) + p.getY(f + 1) + p.getY(f + 2)) / 3
     const t = (noise(cx, cy) + 1) / 2
     const onField = field ? inside(field, cx, cy) : false
-    c.copy(onField ? SOIL : GRASS).lerp(onField ? SOIL2 : GRASS2, t * 0.9)
+    c.copy(onField ? SOIL : GRASS).lerp(onField ? SOIL2 : GRASS2, onField ? t * 0.12 : t * 0.9)
     for (let k = 0; k < 3; k++) colours.set([c.r, c.g, c.b], (f + k) * 3)
   }
   geom.setAttribute('color', new THREE.BufferAttribute(colours, 3))
@@ -80,6 +80,12 @@ export function buildObstacles(obstacles: Analysis['imagery'] extends infer I ? 
       const ca = Math.cos(-ang), sa = Math.sin(-ang)
       const rx = ring.map(([x, y]) => (x - cx) * ca - (y - cy) * sa), ry = ring.map(([x, y]) => (x - cx) * sa + (y - cy) * ca)
       const w = Math.max(2, Math.max(...rx) - Math.min(...rx)), d = Math.max(2, Math.max(...ry) - Math.min(...ry))
+      if (o.area_m2 < 45) {   // a shed, a trailer, a parked machine: a plain block, not a stretched house
+        const block = new THREE.Mesh(new THREE.BoxGeometry(w, d, Math.min(h, 2.6)), new THREE.MeshLambertMaterial({ color: WALLS[k % WALLS.length], flatShading: true }))
+        block.position.z = Math.min(h, 2.6) / 2; block.rotation.z = ang
+        holder.add(block)
+        continue
+      }
       const slot = o.area_m2 > 250 ? 'barn' : 'farmhouse'
       loadModel(slot).then((model) => {
         if (model) {
@@ -136,6 +142,37 @@ export function buildObstacles(obstacles: Analysis['imagery'] extends infer I ? 
       group.add(mesh)
     })
   }
+  return group
+}
+
+/** A hedgerow: instanced trees every ~9 m just outside the field boundary, so the field reads as a bounded farm. */
+export function buildHedgerow(ring: Ring, groundAt: (x: number, y: number) => number, keepClear: (x: number, y: number) => boolean): THREE.Group {
+  const group = new THREE.Group()
+  group.name = 'hedgerow'
+  const spots: { x: number; y: number; z: number; h: number; yaw: number }[] = []
+  const cx = ring.reduce((a, p) => a + p[0], 0) / ring.length, cy = ring.reduce((a, p) => a + p[1], 0) / ring.length
+  for (let i = 0; i < ring.length; i++) {
+    const [ax, ay] = ring[i], [bx, by] = ring[(i + 1) % ring.length]
+    const len = Math.hypot(bx - ax, by - ay)
+    for (let t = 4; t < len - 2; t += 9 + noise(i, t) * 2) {
+      const x0 = ax + ((bx - ax) * t) / len, y0 = ay + ((by - ay) * t) / len
+      const ox = x0 - cx, oy = y0 - cy, on = Math.hypot(ox, oy) || 1       // push 5 m outwards
+      const x = x0 + (ox / on) * 5 + noise(t, i) * 1.2, y = y0 + (oy / on) * 5 + noise(i * 3, t) * 1.2
+      if (keepClear(x, y)) continue
+      spots.push({ x, y, z: groundAt(x, y), h: 5 + (noise(x, y) + 1) * 1.6, yaw: noise(y, x) * Math.PI })
+    }
+  }
+  modelGeometry('tree').then((g) => {
+    if (!g || !spots.length) return
+    const mesh = new THREE.InstancedMesh(g.geometry, instancedMaterial(), spots.length)
+    mesh.name = 'trees'; mesh.userData.kind = 'tree'; mesh.frustumCulled = false
+    mesh.userData.instanceLabel = (i: number) => `tree ${spots[i].h.toFixed(0)} m`
+    mesh.userData.instanceBox = (i: number) => { const t = spots[i]; const r = t.h * 0.3; return new THREE.Box3(new THREE.Vector3(t.x - r, t.y - r, t.z), new THREE.Vector3(t.x + r, t.y + r, t.z + t.h)) }
+    const m = new THREE.Matrix4(), q = new THREE.Quaternion(), p = new THREE.Vector3(), s = new THREE.Vector3(), up = new THREE.Vector3(0, 0, 1)
+    spots.forEach((t, i) => { const k = t.h / g.height; q.setFromAxisAngle(up, t.yaw); m.compose(p.set(t.x, t.y, t.z), q, s.set(k, k, k)); mesh.setMatrixAt(i, m) })
+    mesh.instanceMatrix.needsUpdate = true
+    group.add(mesh)
+  })
   return group
 }
 

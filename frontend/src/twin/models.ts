@@ -24,8 +24,8 @@ export function loadModel(slot: string): Promise<THREE.Object3D | null> {
       if (!spec) return null
       return new Promise<THREE.Object3D | null>((resolve) => loader.load(`/models/${spec.file}`, (gltf) => {
         const model = gltf.scene
-        model.rotation.x = Math.PI / 2                                   // Y-up -> Z-up
-        model.rotation.z = (spec.yaw * Math.PI) / 180
+        model.quaternion.setFromAxisAngle(new THREE.Vector3(0, 0, 1), (spec.yaw * Math.PI) / 180)   // yaw about the world vertical...
+          .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), Math.PI / 2))  // ...after the Y-up -> Z-up tilt
         model.updateMatrixWorld(true)
         const box = new THREE.Box3().setFromObject(model)
         const ext = box.getSize(new THREE.Vector3())

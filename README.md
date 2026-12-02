@@ -51,18 +51,23 @@ and the dashboard switches to it automatically.
 
 ## Try it
 
-**Live demo:** <https://arcadia-jjjrx6rwr449hprq-8080.app.github.dev> — sign in with **Admin** /
-**@dm1n**. It runs in a GitHub Codespace, which stops after 30 minutes idle and only forwards its
-port while someone has it open; if the page does not load, press the Codespaces badge above and
-GitHub builds you a private copy in a few minutes (free account, about 120 core-hours a month).
-Every copy seeds the same demo farm and uses the same demo sign-in.
+**In your browser, nothing to install (GitHub Codespaces):**
 
-**Share your own live copy:** make the Codespace port public (`gh codespace ports visibility
-8080:public -c <name>`, or the Ports panel in VS Code) and send the link; the sign-in is on by
-default. After an idle stop, open the Codespace once (browser or VS Code) so it forwards the port
-again, then re-run that command: the visibility falls back to *private* on every restart. For a link
-that stays up, run the stack on a small VPS (`docs/HOSTING.md`) or locally with `--tunnel`. On your own machine `setup.sh --demo --tunnel` gives a free public https address instead.
-Change the demo password in **Alerts → Users** before sharing anything real.
+1. Press the **Open in GitHub Codespaces** badge at the top of this page (a free GitHub account is
+   enough: about 120 core-hours a month, which is roughly 30 hours of this 4-core machine).
+2. Accept the defaults and press **Create codespace**. GitHub builds the stack and seeds the demo
+   farm; this takes 4–6 minutes the first time. The terminal at the bottom shows `setup.sh` working
+   through site analysis, layout and crop choice, and ends with the sign-in line.
+3. A browser tab opens on the dashboard (if it does not, open the **Ports** panel and click the globe
+   next to *ARCADIA dashboard*). Sign in with **Admin** / **@dm1n**.
+4. You land on the **Farm** view with North Field already live. Press **3** (Operations) for the 3D
+   farm: drag or use the arrow keys to pan, the wheel to zoom, click a robot, right-click the ground
+   to send it there. **4** is the 3D twin with the camera and LiDAR controls, **2** the world model.
+5. The codespace stops after 30 minutes idle; reopen it from https://github.com/codespaces and the
+   farm resumes where it was. To show it to someone else, make the port public (**Ports** panel →
+   right-click the row → *Port visibility* → *Public*, or `gh codespace ports visibility 8080:public`)
+   and send the link; the sign-in stays on. The port goes back to private whenever the codespace
+   restarts.
 
 **On your own machine** (Docker; Linux, macOS or Windows):
 
@@ -74,7 +79,7 @@ then open http://localhost:8080. Add `--full` on an Ubuntu x86-64 desktop to ins
 simulator too (ROS 2 + Webots), and `--tunnel` for a free public https address.
 
 Day to day: `docker compose up -d` starts it, `docker compose down` stops it, `make sim` starts the
-physics simulator. The full operator's guide is in [docs/SETUP.md](docs/SETUP.md).
+physics simulator. The full operator's guide is in [SETUP.md](SETUP.md).
 
 ## What is inside
 

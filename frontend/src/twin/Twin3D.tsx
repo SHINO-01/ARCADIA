@@ -20,9 +20,9 @@ import { WebotsView } from '../components/WebotsView'
 import { CAM_MODES, CameraRig, type CamMode } from './cameras'
 import { buildFarm, disposeObject, type FarmScene } from './farm'
 import { Origin, lerpAngle } from './geo'
-import { buildLowPolyTerrain, buildObstacles, fieldRing } from './lowpoly'
+import { buildHedgerow, buildLowPolyTerrain, buildObstacles, fieldRing } from './lowpoly'
 import { LIDAR_UAV, LIDAR_UGV, Lidar, type Detection } from './lidar'
-import { animateRobot, createRobot, type RobotBody } from './robots'
+import { animateRobot, createRobot, setRobotName, type RobotBody } from './robots'
 import { applySun, makeSky, sunPosition } from './sun'
 import { buildTerrain, heightSampler } from './terrain'
 
@@ -87,6 +87,8 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       if ((e.target as HTMLElement)?.tagName === 'INPUT' || e.metaKey || e.ctrlKey) return
       if (e.key === 'Enter') { drawApi.current?.finish(); return }
       if (e.key === 'Escape') { drawApi.current?.cancel(); return }
+      const panKey: Record<string, [number, number]> = { ArrowLeft: [-0.08, 0], ArrowRight: [0.08, 0], ArrowUp: [0, 0.08], ArrowDown: [0, -0.08], a: [-0.08, 0], d: [0.08, 0], w: [0, 0.08], s: [0, -0.08] }
+      if (panKey[e.key] && !e.shiftKey && (engine.current?.rig.mode === 'overview' || engine.current?.rig.mode === 'top')) { e.preventDefault(); engine.current!.rig.pan(...panKey[e.key]); return }
       const m = CAM_MODES.find((c) => c.key.toLowerCase() === e.key.toLowerCase())
       if (m) { setMode(m.value); engine.current?.rig.setMode(m.value) }
     }
@@ -130,8 +132,18 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       const terrain = await makeTerrain(styleRef.current)
       if (cancelled) { disposeObject(terrain); return }
       scene.add(terrain)
+      // the map camera is clamped to the farm, but the ground still continues under its edges: one big grass plane
+      const apron = new THREE.Mesh(new THREE.PlaneGeometry((world.terrain.max_x - world.terrain.min_x) * 4, (world.terrain.max_y - world.terrain.min_y) * 4), new THREE.MeshLambertMaterial({ color: 0x66843a }))
+      const zFloor = grid && grid.z.length ? grid.z.reduce((a, b) => Math.min(a, b), Infinity) : groundAt((world.terrain.min_x + world.terrain.max_x) / 2, (world.terrain.min_y + world.terrain.max_y) / 2)
+      apron.position.set((world.terrain.min_x + world.terrain.max_x) / 2, (world.terrain.min_y + world.terrain.max_y) / 2, zFloor - 0.3)   // under the lowest point of the terrain, never through it
+      apron.name = 'terrain'
+      scene.add(apron)
       const obstacles = styleRef.current === 'lowpoly' ? makeObstacles() : null
       if (obstacles) scene.add(obstacles)
+      if (ring) {   // a hedgerow round the field, kept off the tracks and the yard
+        const clear = (x: number, y: number) => world.tracks.some((t) => t.coords.some(([tx, ty]) => Math.hypot(tx - x, ty - y) < 7)) || (world.infrastructure ?? []).some((s) => Math.hypot(s.x - x, s.y - y) < 14)
+        scene.add(buildHedgerow(ring, groundAt, clear))
+      }
       const restyle = async (s: Style) => {
         const e = engine.current
         if (!e) return
@@ -144,7 +156,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       }
       const fs = buildFarm(world, groundAt)
       scene.add(fs.group)
-      for (const [id, v] of Object.entries(visuals)) fs.setSection(id, v)
+      for (const [id, v] of Object.entries(visuals)) { fs.setSection(id, v); if (isLive && !fieldVisuals.has(id)) fieldVisuals.set(id, v) }
       if (isLive) { for (const [id, v] of fieldVisuals) fs.setSection(id, v); fieldDirty.clear() }
       else for (const sec of world.sections) { const c = new THREE.Color(CROP_COLORS[sec.crop] ?? '#8fd17a'); fs.setSection(sec.id, [0.5, c.r, c.g, c.b, 0]) }  // preview: mid-season
       for (const r of world.robots) {
@@ -155,15 +167,20 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
         scene.add(body.group)
       }
       const centre = new THREE.Vector3((world.terrain.min_x + world.terrain.max_x) / 2, (world.terrain.min_y + world.terrain.max_y) / 2, 0)
+      // the map opens on the farmstead (docks and sheds, where the robots start), a third of the way into the field
+      const yard = world.infrastructure ?? []
+      const start = yard.length ? new THREE.Vector3(yard.reduce((a, s) => a + s.x, 0) / yard.length, yard.reduce((a, s) => a + s.y, 0) / yard.length, 0).lerp(centre, 0.12) : centre.clone()
       const span = Math.max(world.terrain.max_x - world.terrain.min_x, world.terrain.max_y - world.terrain.min_y)
-      scene.fog = new THREE.Fog(0x9ec9ee, span * 2, span * 6)
-      rig.setFarm(centre, span)
+      scene.fog = new THREE.Fog(0xb9cfa8, span * 1.6, span * 5)   // haze the colour of distant farmland, never a sky line
+      rig.setFarm(centre, span, { minX: world.terrain.min_x, maxX: world.terrain.max_x, minY: world.terrain.min_y, maxY: world.terrain.max_y }, start)
+      fs.updateLod(start.x, start.y, span * 0.2)
       rig.setMode(modeRef.current)
       const sectionInfo = (i: number) => {
         const sec = world.sections[i]
         if (!sec) return null
-        const state = String(sectionOverrides.get(sec.id)?.state ?? 'fallow')
         const h = Math.max(0.3, fieldVisuals.get(sec.id)?.[0] ?? 0.3)
+        let state = String(sectionOverrides.get(sec.id)?.state ?? 'fallow')
+        if (state === 'fallow' && (fieldVisuals.get(sec.id)?.[0] ?? 0) >= 0.06) state = 'growing'
         const c = Math.abs(Math.cos(sec.angle)), s = Math.abs(Math.sin(sec.angle))
         const hx = (sec.length * c + sec.width * s) / 2, hy = (sec.length * s + sec.width * c) / 2
         const z = fs.ground[i]
@@ -182,6 +199,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
         e.lidar = lidar; e.lidarFor = robotId
       }
       engine.current = { world, rig, bodies, farm: fs, terrain, obstacles, scene, origin, groundAt, restyle, lidar: null, lidarFor: null, makeLidar, dropLidar }
+      ;(window as unknown as { __twin?: Engine }).__twin = engine.current   // for scripted inspection (audit tooling)
       setError('')
       setLoaded(farm.id)
       loop(performance.now())
@@ -189,6 +207,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
 
     let last = performance.now(), frames = 0, lastFps = last, lastSun = 0
     let lastReal: { t: number } | null = null
+    let lastLod = 0
     const realT = (r: { t: number }) => performance.now() - (Date.now() - r.t)   // scan wall time on the frame clock
     const loop = (now: number) => {
       if (cancelled) return
@@ -206,7 +225,15 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
         const airborne = r.type === 'scout_uav'
         body.group.position.set(x, y, e.groundAt(x, y) + (airborne ? r.z : 0))
         body.group.rotation.z = heading
-        animateRobot(body, dt, r.speed, airborne && r.z > 0.5, r.status, now, r.id === trackedRef.current)
+        const fleetRow = useLive.getState().fleet[r.id]
+        if (fleetRow?.name) setRobotName(body, fleetRow.name)
+        animateRobot(body, dt, r.speed, airborne && r.z > 0.5, r.status, now, r.id === trackedRef.current, e.rig.camera.position.distanceTo(body.group.position))
+      }
+      if (now - lastLod > 400) {   // plant detail follows the camera focus (the map target, or the tracked robot)
+        lastLod = now
+        const tr = trackedRef.current ? e.bodies.get(trackedRef.current) : null
+        const focus = (modeRef.current === 'follow' || modeRef.current === 'pov') && tr ? tr.group.position : e.rig.controls.target
+        e.farm.updateLod(focus.x, focus.y, e.rig.camera.position.distanceTo(focus))
       }
       if (isLive && fieldDirty.size) { for (const id of fieldDirty) { const v = fieldVisuals.get(id); if (v) e.farm.setSection(id, v) } fieldDirty.clear() }
       e.farm.group.traverse((o) => { if (o.userData.spin) o.rotation.y += dt * 1.2 })
@@ -237,7 +264,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
         } else if (e.lidar && pose && e.lidar.step(pose)) {
           const bev = bevRef.current
           if (bev) e.lidar.drawBev(bev.getContext('2d')!, pose, bev.width)
-          setScan({ pts: e.lidar.pointCount, objs: e.lidar.objects.slice(0, 7), real: false })
+          setScan({ pts: e.lidar.pointCount, objs: e.lidar.objects.slice(0, 12), real: false })
         }
       } else if (e.lidar) { e.dropLidar(); setScan({ pts: 0, objs: [], real: false }) }
       renderer.render(e.scene, e.rig.camera)
@@ -268,7 +295,9 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
     }
     const sectionText = (sec: WorldConfig['sections'][number]) => {
       const o = sectionOverrides.get(sec.id) ?? {}
-      const bits = [sec.id, sec.crop, String(o.state ?? 'fallow')]
+      let state = String(o.state ?? 'fallow')
+      if (state === 'fallow' && (fieldVisuals.get(sec.id)?.[0] ?? 0) >= 0.06) state = 'growing'
+      const bits = [sec.id, sec.crop, state]
       if (o.ndvi != null) bits.push(`NDVI ${Number(o.ndvi).toFixed(2)}`)
       if (o.moisture != null) bits.push(`water ${Math.round(Number(o.moisture) * 100)}%`)
       if (o.weeds) bits.push('weeds')
@@ -323,6 +352,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
     const onDouble = () => { if (drawKind) drawApi.current?.finish() }
     let hoverT = 0
     const onMove = (ev: PointerEvent) => {
+      { const rect = renderer.domElement.getBoundingClientRect(); engine.current?.rig.setEdge(((ev.clientX - rect.left) / rect.width) * 2 - 1, ((ev.clientY - rect.top) / rect.height) * 2 - 1) }
       if (drawKind) { renderer.domElement.style.cursor = 'crosshair'; return }
       if (!rtsRef.current || !engine.current || performance.now() - hoverT < 120) return
       hoverT = performance.now()
@@ -392,6 +422,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
     renderer.domElement.addEventListener('pointerdown', onRightDown)
     renderer.domElement.addEventListener('pointerup', onUp)
     renderer.domElement.addEventListener('pointermove', onMove)
+    renderer.domElement.addEventListener('pointerleave', () => engine.current?.rig.setEdge(NaN, NaN))
     renderer.domElement.addEventListener('contextmenu', onContext)
     renderer.domElement.addEventListener('dblclick', onDouble)
     init().catch((err) => { if (!cancelled) setError((err as Error).message) })
@@ -418,6 +449,14 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       el.removeChild(renderer.domElement)
     }
   }, [farm?.id, farm?.status, planKey, physics])  // eslint-disable-line react-hooks/exhaustive-deps
+
+  // picking a unit in the fleet list centres the map on it (Age-of-Empires style)
+  useEffect(() => {
+    const e = engine.current
+    if (!e || !selectedRobot) return
+    const b = e.bodies.get(selectedRobot)
+    if (b) e.rig.focusOn(b.group.position.x, b.group.position.y)
+  }, [selectedRobot])
 
   // keep-out (red) and slow (amber) zones as translucent prisms
   useEffect(() => {
@@ -523,20 +562,25 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       {rts && !dispatchArm && hoverInfo && <div className="pointer-events-none absolute left-1/2 top-9 z-20 -translate-x-1/2 rounded-md border border-line bg-bg/90 px-2.5 py-1 font-mono text-[11px] text-fg shadow-lg">{hoverInfo}</div>}
       {rts && <CommandBar />}
       {live && trackedRobot && status === 'ready' && !(rts && selectedCount) && (
-        <div className="absolute bottom-2 left-2 flex items-center gap-3 rounded-md border border-line bg-bg/85 px-3 py-1.5 text-[11px]">
+        <div className="absolute left-2 top-[72px] flex items-center gap-3 rounded-md border border-line bg-bg/85 px-3 py-1.5 text-[11px]">
           <span className="h-2 w-2 rounded-full" style={{ background: ROBOT_COLOR[trackedRobot.type] ?? '#fff' }} />
           <span className="font-semibold">{trackedRobot.name}</span><span className="text-fg-3">{trackedRobot.status}</span>
           <span className="mono text-fg-2">{(liveRegistry.get(trackedRobot.id)?.speed ?? 0).toFixed(1)} m/s</span>
           <span className="mono text-fg-2">{Math.round(trackedRobot.battery_pct)}%</span>
           {trackedRobot.current_mission_id && <span className="mono text-fg-3">mission</span>}
-          <span className="flex items-center gap-1 text-fg-3"><Crosshair size={11} />{rts ? 'click a unit · right-click the ground to move it · shift+right-click for waypoints' : 'click the ground to send it there'}</span>
+          <span className="flex items-center gap-1 text-fg-3"><Crosshair size={11} />{rts ? 'click a unit · right-click the ground to move it · drag or arrow keys to pan · wheel to zoom' : 'click the ground to send it there · drag to pan'}</span>
         </div>)}
       {lidarOn && (mode === 'follow' || mode === 'pov') && status === 'ready' && (
-        <div className="pointer-events-none absolute right-2 top-12 flex flex-col items-end gap-1.5">
+        <div className={clsx('pointer-events-none absolute right-2 flex flex-col items-end gap-1.5', rts && live ? 'top-[88px]' : 'top-12')}>
           <canvas ref={bevRef} width={190} height={190} className="rounded-md border border-line" />
           <div className="w-[190px] rounded-md border border-line bg-bg/85 px-2 py-1.5 text-[10px]">
-            <div className="mb-1 flex items-center gap-1 text-fg-3"><Radar size={10} />{scan.real ? 'LiDAR · live sensor' : 'LiDAR · simulated'} · {scan.pts} pts{scan.real ? '' : ` · ${scan.objs.length ? `${scan.objs.length}+ objects` : 'no objects'}`}</div>
-            {scan.objs.map((o, i) => <div key={i} className="flex justify-between gap-2"><span className="truncate text-fg">{o.label}</span><span className="num shrink-0 text-fg-3">{o.dist.toFixed(1)} m</span></div>)}
+            <div className="mb-1 flex items-center gap-1 text-fg-3"><Radar size={10} />{scan.real ? 'LiDAR · live sensor' : 'LiDAR · simulated'} · {scan.pts} pts{scan.real ? '' : ` · ${scan.objs.length ? `${scan.objs.length} objects` : 'no objects'}`}</div>
+            {(() => {   // beds grouped into one line; everything else listed, nearest first, at most five rows
+              const beds = scan.objs.filter((o) => o.kind === 'bed'), others = scan.objs.filter((o) => o.kind !== 'bed').slice(0, 4)
+              const rows: { label: string; dist: string }[] = others.map((o) => ({ label: o.label, dist: `${o.dist.toFixed(1)} m` }))
+              if (beds.length) rows.unshift({ label: beds.length === 1 ? beds[0].label : `${beds.length} beds · ${beds[0].label.split(' ').slice(1).join(' ')}`, dist: beds.length === 1 ? `${beds[0].dist.toFixed(1)} m` : `${beds[0].dist.toFixed(0)}–${beds[beds.length - 1].dist.toFixed(0)} m` })
+              return rows.map((r, i) => <div key={i} className="flex justify-between gap-2"><span className="truncate text-fg">{r.label}</span><span className="num shrink-0 text-fg-3">{r.dist}</span></div>)
+            })()}
           </div>
         </div>)}
       <div className="pointer-events-none absolute bottom-2 right-2 rounded bg-bg/70 px-2 py-0.5 text-[10px] text-fg-3">

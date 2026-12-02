@@ -1,6 +1,13 @@
 /** Static farm meshes for the 3D twin, built from the world config, plus the live bed state.
- * Beds are soil slabs; the crop on each section is a Poly Pizza plant model instanced along the
- * bed and scaled to the canopy height the world model reports (field_state [h, r, g, b, weeds]). */
+ *
+ * Crops are drawn at two levels of detail so a 16 ha field looks planted from the map camera and
+ * real up close within the triangle budget of an integrated GPU:
+ *   far   - every section carries continuous canopy ribbons, one per crop row at the crop's real row
+ *           spacing, coloured and sized by the canopy height the world model reports in field_state;
+ *   near  - sections within LOD_RADIUS of the camera focus also get the Poly Pizza plant model
+ *           instanced along those rows at the crop's in-row spacing (thinned to fit PLANT_BUDGET),
+ *           each scaled to the canopy height with a little size and hue jitter.
+ * Fallow sections (no canopy) are bare tilled soil. */
 import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { INFRA_COLOR, TRACK_COLOR } from '../lib/types'
@@ -15,112 +22,194 @@ export interface FarmScene {
   ground: Float32Array          // ground height under each section centre
   setSection(id: string, visual: number[]): void
   setColor(id: string, color: string | null): void   // a layer colour on top of the soil (null = back to soil)
+  updateLod(focusX: number, focusY: number, camDist: number): void   // re-pick the detail tiers for the camera
 }
 
-const BED_H = 0.12                 // the soil slab
-const PLANT_SPACING = 6            // one plant clump every 6 m along the bed
-const MAX_PLANTS = 3000            // instances across the farm (iGPU budget)
-const PLANT_TRI_BUDGET = 900_000   // triangles for all crop instances together
-const CROP_SLOT: Record<string, string> = { maize: 'crop_maize', wheat: 'crop_wheat', soybean: 'crop_soybean', soy: 'crop_soybean', tomato: 'crop_tomato', lettuce: 'crop_lettuce' }
-const SOIL = new THREE.Color(0.46, 0.34, 0.2)
-const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _c = new THREE.Color()
+/** Real-world agronomy per crop: row spacing, in-row spacing, mature canopy height and width (m). */
+const CROPS: Record<string, { row: number; inRow: number; hMature: number; width: number; slot: string }> = {
+  maize: { row: 0.75, inRow: 0.3, hMature: 2.4, width: 0.5, slot: 'crop_maize' },
+  wheat: { row: 0.25, inRow: 0.25, hMature: 0.9, width: 0.28, slot: 'crop_wheat' },     // a dense stand, not rows
+  soybean: { row: 0.75, inRow: 0.3, hMature: 0.9, width: 0.4, slot: 'crop_soybean' },
+  soy: { row: 0.75, inRow: 0.3, hMature: 0.9, width: 0.4, slot: 'crop_soybean' },
+  tomato: { row: 1.5, inRow: 0.5, hMature: 0.8, width: 0.6, slot: 'crop_tomato' },
+  lettuce: { row: 0.45, inRow: 0.3, hMature: 0.25, width: 0.3, slot: 'crop_lettuce' },
+}
+const GENERIC = { row: 0.75, inRow: 0.4, hMature: 1.0, width: 0.45, slot: 'crop_generic' }
+const BED_H = 0.18                  // the tilled soil slab
+const LOD_RADIUS = 55               // sections within this of the focus get plant models
+const PLANT_BUDGET = 2000           // plant instances on screen at once (iGPU budget)
+const MAX_ROWS = 10
+const SOIL = new THREE.Color('#6b4f3a'), SOIL_FALLOW = new THREE.Color('#8a6a4a')   // tilled and sown vs ploughed and waiting
+const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _c = new THREE.Color(), _l = new THREE.Matrix4(), _e = new THREE.Euler()
+const LEAF = new THREE.Color('#4a7a30')
+const SLAB_DIST = 170               // beyond this camera distance a section is one solid canopy slab (no row moiré)
+const PLANT_DIST = 70               // individual plants only when the camera is this close (follow, POV, a zoomed-in map)
 const Z = new THREE.Vector3(0, 0, 1)
 
-interface PlantSet { slot: string; mesh: THREE.InstancedMesh | null; height: number; footprint: number; clump: number; spots: { sec: number; x: number; y: number; yaw: number }[] }
+interface PlantSet { slot: string; geom: InstanceGeometry | null; mesh: THREE.InstancedMesh | null; sections: number[] }
 
 /** A plain green clump used only when the crop's Poly Pizza model is not installed. */
 function standInPlant(): InstanceGeometry {
-  const g = new THREE.ConeGeometry(0.4, 1, 6).toNonIndexed()
-  g.rotateX(Math.PI / 2); g.translate(0, 0, 0.5)
+  const g = new THREE.IcosahedronGeometry(0.5, 1).toNonIndexed()
+  g.translate(0, 0, 0.5)
   const n = g.attributes.position.count, col = new Float32Array(n * 3)
-  for (let i = 0; i < n; i++) col.set([0.48, 0.78, 0.36], i * 3)
+  for (let i = 0; i < n; i++) col.set([0.31, 0.55, 0.2], i * 3)
   g.setAttribute('color', new THREE.BufferAttribute(col, 3))
-  return { geometry: g, height: 1, footprint: 0.8, tris: n / 3 }
+  return { geometry: g, height: 1, footprint: 1, tris: n / 3 }
 }
 
 export function buildFarm(world: WorldConfig, groundAt: (x: number, y: number) => number): FarmScene {
   const group = new THREE.Group()
   group.name = 'farm'
-
-  // bed sections: one instanced soil slab per section (layer colours paint it)
   const n = world.sections.length
-  const beds = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0xffffff }), n)
   const sectionIndex = new Map<string, number>()
   const ground = new Float32Array(n)
   const override = new Map<string, THREE.Color>()
   const lastVisual = new Map<string, number[]>()
+  const cropOf = (i: number) => CROPS[world.sections[i].crop] ?? GENERIC
+  // each section sits on the local ground plane (fitted from its four edge midpoints), so slabs and rows
+  // never sink under, or float over, a sloping terrain face
+  const frames: THREE.Matrix4[] = world.sections.map((sec, i) => {
+    const c = Math.cos(sec.angle), s = Math.sin(sec.angle), L = sec.length / 2, W = sec.width / 2
+    const z0 = groundAt(sec.x - c * L, sec.y - s * L), z1 = groundAt(sec.x + c * L, sec.y + s * L)
+    const za = groundAt(sec.x + s * W, sec.y - c * W), zb = groundAt(sec.x - s * W, sec.y + c * W)
+    const zc = (z0 + z1 + za + zb) / 4
+    ground[i] = zc
+    const pitch = Math.atan2(z1 - z0, sec.length), roll = Math.atan2(zb - za, sec.width)
+    _q.setFromEuler(_e.set(roll, -pitch, sec.angle, 'ZXY'))    // yaw about Z, then tilt along and across
+    return new THREE.Matrix4().compose(_p.set(sec.x, sec.y, zc), _q, _s.set(1, 1, 1))
+  })
+  /** A box in section i's frame: local position, local yaw, local scale -> _m (world). */
+  const inFrame = (i: number, px: number, py: number, pz: number, yaw: number, sx: number, sy: number, sz: number) => {
+    _q.setFromAxisAngle(Z, yaw)
+    _l.compose(_p.set(px, py, pz), _q, _s.set(sx, sy, sz))
+    _m.multiplyMatrices(frames[i], _l)
+    return _m
+  }
+  const rowsOf = (i: number) => { const sec = world.sections[i]; return Math.max(1, Math.min(MAX_ROWS, Math.floor(sec.width / cropOf(i).row))) }
+
+  // bed sections: one instanced soil slab per section (layer colours paint it)
+  const beds = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0xffffff }), n)
   world.sections.forEach((sec, i) => {
     sectionIndex.set(sec.id, i)
-    ground[i] = groundAt(sec.x, sec.y)
-    _q.setFromAxisAngle(Z, sec.angle)
-    _m.compose(_p.set(sec.x, sec.y, ground[i] + BED_H / 2), _q, _s.set(sec.length, sec.width, BED_H))
-    beds.setMatrixAt(i, _m)
-    beds.setColorAt(i, SOIL)
+    beds.setMatrixAt(i, inFrame(i, 0, 0, BED_H / 2, 0, sec.length, sec.width, BED_H))
+    beds.setColorAt(i, SOIL_FALLOW)
   })
   beds.instanceMatrix.needsUpdate = true
   if (beds.instanceColor) beds.instanceColor.needsUpdate = true
   beds.name = 'beds'
   group.add(beds)
 
-  // plants: per crop, clumps along each section's long axis; the model arrives asynchronously
-  const plants = new Map<string, PlantSet>()
-  let total = 0
-  for (const sec of world.sections) total += Math.max(1, Math.round(sec.length / PLANT_SPACING))
-  const thin = Math.max(1, total / MAX_PLANTS)
-  world.sections.forEach((sec, i) => {
-    const slot = CROP_SLOT[sec.crop] ?? 'crop_generic'
-    const set = plants.get(slot) ?? { slot, mesh: null, height: 1, footprint: 1, clump: 1, spots: [] }
-    plants.set(slot, set)
-    const k = Math.max(1, Math.round(sec.length / (PLANT_SPACING * thin)))
-    const c = Math.cos(sec.angle), s = Math.sin(sec.angle)
-    for (let j = 0; j < k; j++) {
-      const t = ((j + 0.5) / k - 0.5) * sec.length
-      const jitter = hash2(sec.x + j, sec.y) * Math.min(1.5, sec.width * 0.2)
-      set.spots.push({ sec: i, x: sec.x + t * c - jitter * s, y: sec.y + t * s + jitter * c, yaw: hash2(j, sec.x) * Math.PI })
-    }
-  })
-  const placePlant = (set: PlantSet, j: number, v: number[] | undefined) => {
-    const sp = set.spots[j]
-    const sec = world.sections[sp.sec]
+  // far LOD: canopy ribbons, one per row, for every section (a 12-triangle box each)
+  let ribbonTotal = 0
+  const ribbonStart = new Int32Array(n)
+  world.sections.forEach((_, i) => { ribbonStart[i] = ribbonTotal; ribbonTotal += rowsOf(i) })
+  const rowGeom = new THREE.CylinderGeometry(1, 1, 1, 7, 1, true)      // a rounded hedge: ellipse section, smooth normals
+  rowGeom.rotateZ(Math.PI / 2)                                              // axis along x (the row direction)
+  const ribbons = new THREE.InstancedMesh(rowGeom, new THREE.MeshLambertMaterial({ color: 0xffffff }), ribbonTotal)
+  ribbons.name = 'canopy'; ribbons.userData.kind = 'bed'
+  ribbons.userData.sectionOf = (j: number) => { let lo = 0, hi = n - 1; while (lo < hi) { const mid = (lo + hi + 1) >> 1; if (ribbonStart[mid] <= j) lo = mid; else hi = mid - 1 } return lo }
+  const placeRibbons = (i: number, v: number[] | undefined) => {
+    const sec = world.sections[i], crop = cropOf(i), rows = rowsOf(i)
     const h = v ? v[0] : 0
-    if (h < 0.06) { _s.set(0, 0, 0) } else {
-      const sz = h / set.height
-      const wide = Math.min(sec.width * 0.85, Math.max(h * 4, 1.6) * set.clump) / set.footprint   // clumps read as a planted row from the air
-      _s.set(wide, wide, sz)
+    const growth = Math.min(1, h / crop.hMature)
+    const pitch = sec.width / rows
+    const w = h < 0.06 ? 0 : Math.min(pitch * 0.95, Math.max(pitch * 0.3, crop.width * (0.5 + 0.7 * growth) * (crop.row < 0.4 ? 1.6 : 1)))   // even a seedling row reads as a line from the air
+    for (let r = 0; r < rows; r++) {
+      const off = (r + 0.5) * pitch - sec.width / 2
+      ribbons.setMatrixAt(ribbonStart[i] + r, inFrame(i, 0, off, BED_H + h * 0.3, 0, sec.length * 0.98, w / 2, Math.max(0.01, h * 0.5)))   // a rounded hedge row
+      if (v) { const mx = Math.max(v[1], v[2], v[3], 1e-3); _c.setRGB(v[1] / mx, v[2] / mx, v[3] / mx).multiplyScalar(0.42).lerp(LEAF, 0.5).offsetHSL(hash2(sec.x, r) * 0.015, 0, hash2(r, sec.y) * 0.03) } else _c.copy(LEAF)
+      ribbons.setColorAt(ribbonStart[i] + r, _c)
     }
-    _q.setFromAxisAngle(Z, sp.yaw)
-    _m.compose(_p.set(sp.x, sp.y, groundAt(sp.x, sp.y) + BED_H), _q, _s)
-    set.mesh!.setMatrixAt(j, _m)
-    if (v) {   // keep the model's own greens, tint towards the world model's colour (yellowing, browning)
-      const mx = Math.max(v[1], v[2], v[3], 1e-3)
-      _c.setRGB(v[1] / mx, v[2] / mx, v[3] / mx).lerp(new THREE.Color(1, 1, 1), 0.45)
-    } else _c.set(1, 1, 1)
-    set.mesh!.setColorAt(j, _c)
+  }
+  world.sections.forEach((_, i) => placeRibbons(i, undefined))
+  ribbons.instanceMatrix.needsUpdate = true
+  if (ribbons.instanceColor) ribbons.instanceColor.needsUpdate = true
+  group.add(ribbons)
+
+  // farthest LOD: one flat canopy slab per section, shown instead of the rows when the camera is far
+  const slabs = new THREE.InstancedMesh(new THREE.BoxGeometry(1, 1, 1), new THREE.MeshLambertMaterial({ color: 0xffffff }), n)
+  slabs.name = 'canopy-far'; slabs.userData.kind = 'bed'; slabs.userData.sectionOf = (j: number) => j
+  const placeSlab = (i: number, v: number[] | undefined) => {
+    const sec = world.sections[i], crop = cropOf(i)
+    const h = v ? v[0] : 0
+    const cover = h < 0.06 ? 0 : Math.min(0.92, 0.35 + 0.6 * Math.min(1, h / crop.hMature))   // canopy cover grows with the crop
+    slabs.setMatrixAt(i, inFrame(i, 0, 0, BED_H + h * 0.25, 0, sec.length * 0.98, sec.width * cover, Math.max(0.01, h * 0.5)))
+    if (v) { const mx = Math.max(v[1], v[2], v[3], 1e-3); _c.setRGB(v[1] / mx, v[2] / mx, v[3] / mx).multiplyScalar(0.42).lerp(LEAF, 0.5).offsetHSL(hash2(sec.x, sec.y) * 0.012, 0, hash2(sec.y, sec.x) * 0.03) } else _c.copy(LEAF)
+    slabs.setColorAt(i, _c)
+  }
+  world.sections.forEach((_, i) => placeSlab(i, undefined))
+  slabs.instanceMatrix.needsUpdate = true
+  if (slabs.instanceColor) slabs.instanceColor.needsUpdate = true
+  slabs.visible = false
+  group.add(slabs)
+
+  // near LOD: plant models on the sections closest to the camera focus
+  const plants = new Map<string, PlantSet>()
+  world.sections.forEach((_, i) => { const slot = cropOf(i).slot; if (!plants.has(slot)) plants.set(slot, { slot, geom: null, mesh: null, sections: [] }) })
+  let lodKey = ''
+  const fillPlants = (set: PlantSet) => {
+    if (!set.geom || !set.mesh) return
+    const mesh = set.mesh, geom = set.geom
+    let wanted = 0   // plants at full density; thinned per row when over budget
+    for (const i of set.sections) { const sec = world.sections[i]; wanted += rowsOf(i) * Math.max(1, Math.floor(sec.length / cropOf(i).inRow)) }
+    const thin = Math.max(1, wanted / PLANT_BUDGET)
+    let j = 0
+    for (const i of set.sections) {
+      const sec = world.sections[i], crop = cropOf(i), rows = rowsOf(i)
+      const v = lastVisual.get(sec.id)
+      const h = v ? v[0] : 0
+      if (h < 0.06) continue
+      const c = Math.cos(sec.angle), s = Math.sin(sec.angle)
+      const pitch = sec.width / rows, step = crop.inRow * thin
+      const count = Math.max(1, Math.floor(sec.length / step))
+      const growth = Math.min(1, h / crop.hMature)
+      const wide = crop.width * (0.4 + 0.6 * growth) / geom.footprint
+      for (let r = 0; r < rows; r++) {
+        const off = (r + 0.5) * pitch - sec.width / 2
+        for (let k = 0; k < count && j < PLANT_BUDGET; k++) {
+          const t = (k + 0.5) * step - sec.length / 2
+          const jx = hash2(i * 7 + r, k) * 0.08, jy = hash2(k, i * 3 + r) * 0.08
+          const x = sec.x + t * c - off * s + jx, y = sec.y + t * s + off * c + jy
+          const hz = h * (0.85 + 0.3 * (hash2(k * 5, r + i) + 1) / 2) / geom.height
+          _q.setFromAxisAngle(Z, hash2(k, i) * Math.PI)
+          _m.compose(_p.set(x, y, groundAt(x, y) + BED_H), _q, _s.set(wide * (0.9 + 0.2 * hash2(i, k)), wide * (0.9 + 0.2 * hash2(k, i)), hz))
+          mesh.setMatrixAt(j, _m)
+          if (v) { const mx = Math.max(v[1], v[2], v[3], 1e-3); _c.setRGB(v[1] / mx, v[2] / mx, v[3] / mx).multiplyScalar(0.8).lerp(LEAF, 0.3).offsetHSL(hash2(k, i) * 0.02, 0, hash2(i, k) * 0.05) } else _c.copy(LEAF)   // leafy, close to the row colour
+          mesh.setColorAt(j, _c)
+          j++
+        }
+      }
+    }
+    mesh.count = j
+    mesh.instanceMatrix.needsUpdate = true
+    if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
   }
   for (const set of plants.values()) {
     modelGeometry(set.slot).then((loaded) => {
-      if (!set.spots.length) return
       if (!loaded) console.warn(`3D twin: no Poly Pizza model for ${set.slot}; run frontend/scripts/fetch_models.mjs (a plain stand-in is used)`)
-      const g = loaded ?? standInPlant()
-      set.height = g.height; set.footprint = g.footprint
-      // triangle budget: a heavier model gets fewer, larger clumps (keeps the whole farm under ~600k tris)
-      const keep = Math.max(1, Math.floor(PLANT_TRI_BUDGET / Math.max(1, g.tris)))
-      if (set.spots.length > keep) {
-        const stride = set.spots.length / keep
-        set.spots = Array.from({ length: keep }, (_, i) => set.spots[Math.floor(i * stride)])
-        set.clump = Math.min(3, Math.sqrt(stride))   // wider clumps stand in for the thinned ones
-      }
-      const mesh = new THREE.InstancedMesh(g.geometry, instancedMaterial(), set.spots.length)
+      set.geom = loaded ?? standInPlant()
+      const mesh = new THREE.InstancedMesh(set.geom.geometry, instancedMaterial(), PLANT_BUDGET)
       mesh.name = `plants-${set.slot}`
-      mesh.userData.kind = 'bed'                                       // the LiDAR reports the bed section
-      mesh.userData.sectionOf = (j: number) => set.spots[j]?.sec
+      mesh.userData.kind = 'bed'
+      mesh.userData.sectionOf = () => undefined                           // the LiDAR labels the ribbon/slab instead
       mesh.frustumCulled = false
+      mesh.count = 0
       set.mesh = mesh
-      set.spots.forEach((sp, j) => placePlant(set, j, lastVisual.get(world.sections[sp.sec].id)))
-      mesh.instanceMatrix.needsUpdate = true
-      if (mesh.instanceColor) mesh.instanceColor.needsUpdate = true
       group.add(mesh)
+      lodKey = ''                                                         // force a refill on the next updateLod
     })
+  }
+  const updateLod = (fx: number, fy: number, camDist: number) => {
+    const far = camDist > SLAB_DIST
+    slabs.visible = far; ribbons.visible = !far
+    const order = far || camDist > PLANT_DIST ? [] : world.sections.map((sec, i) => ({ i, d: Math.hypot(sec.x - fx, sec.y - fy) })).filter((o) => o.d < LOD_RADIUS).sort((a, b) => a.d - b.d)
+    const key = order.map((o) => o.i).join(',')
+    if (key === lodKey) return
+    lodKey = key
+    for (const set of plants.values()) set.sections = []
+    for (const o of order) plants.get(cropOf(o.i).slot)!.sections.push(o.i)
+    for (const set of plants.values()) fillPlants(set)
   }
 
   // weeds: one clump per section, shown when the world model flags weeds
@@ -177,15 +266,16 @@ export function buildFarm(world: WorldConfig, groundAt: (x: number, y: number) =
 
   // hazards: waterlogged spots
   for (const h of world.hazards ?? []) {
-    const disc = new THREE.Mesh(new THREE.CircleGeometry(h.r, 20), new THREE.MeshLambertMaterial({ color: 0x3f6f9e, transparent: true, opacity: 0.75 }))
+    const disc = new THREE.Mesh(new THREE.CircleGeometry(h.r, 20), new THREE.MeshLambertMaterial({ color: 0x3e3a36, transparent: true, opacity: 0.45 }))   // wet, darkened soil
     disc.position.set(h.x, h.y, groundAt(h.x, h.y) + 0.09)
+    disc.userData.kind = 'ground'
     group.add(disc)
   }
 
-  // yard: a pad with the Poly Pizza structure for its kind (a primitive stand-in only if the model is missing)
+  // yard: a concrete pad with the Poly Pizza structure for its kind (a primitive stand-in only if the model is missing)
   for (const site of world.infrastructure ?? []) {
     const z = groundAt(site.x, site.y)
-    const pad = new THREE.Mesh(new THREE.BoxGeometry(6, 6, 0.12), new THREE.MeshLambertMaterial({ color: 0x6b6f72 }))
+    const pad = new THREE.Mesh(new THREE.BoxGeometry(7, 7, 0.12), new THREE.MeshLambertMaterial({ color: 0x8e8f8a }))
     pad.position.set(site.x, site.y, z + 0.06)
     pad.name = 'tracks-pad'  // flat: the LiDAR treats it as ground
     group.add(pad)
@@ -211,23 +301,26 @@ export function buildFarm(world: WorldConfig, groundAt: (x: number, y: number) =
     const i = sectionIndex.get(id)
     if (i === undefined || v.length < 5) return
     lastVisual.set(id, v)
-    for (const set of plants.values()) {
-      if (!set.mesh) continue
-      let touched = false
-      set.spots.forEach((sp, j) => { if (sp.sec === i) { placePlant(set, j, v); touched = true } })
-      if (touched) { set.mesh.instanceMatrix.needsUpdate = true; if (set.mesh.instanceColor) set.mesh.instanceColor.needsUpdate = true }
-    }
+    placeRibbons(i, v)
+    ribbons.instanceMatrix.needsUpdate = true
+    if (ribbons.instanceColor) ribbons.instanceColor.needsUpdate = true
+    placeSlab(i, v)
+    slabs.instanceMatrix.needsUpdate = true
+    if (slabs.instanceColor) slabs.instanceColor.needsUpdate = true
+    if (!override.has(id)) { beds.setColorAt(i, v[0] < 0.06 ? SOIL_FALLOW : SOIL); if (beds.instanceColor) beds.instanceColor.needsUpdate = true }
     placeWeed(i, !!v[4])
     weeds.instanceMatrix.needsUpdate = true
+    lodKey = ''   // plants on this section may have changed size: refill on the next updateLod
   }
   const setColor = (id: string, color: string | null) => {
     const i = sectionIndex.get(id)
     if (i === undefined) return
     if (color) override.set(id, new THREE.Color(color)); else override.delete(id)
-    beds.setColorAt(i, override.get(id) ?? SOIL)
+    const v = lastVisual.get(id)
+    beds.setColorAt(i, override.get(id) ?? (v && v[0] >= 0.06 ? SOIL : SOIL_FALLOW))
     if (beds.instanceColor) beds.instanceColor.needsUpdate = true
   }
-  return { group, beds, weeds, sectionIndex, ground, setSection, setColor }
+  return { group, beds, weeds, sectionIndex, ground, setSection, setColor, updateLod }
 }
 
 export function disposeObject(root: THREE.Object3D) {
