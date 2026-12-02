@@ -313,17 +313,23 @@ class HeadlessTwin:
             now = time.monotonic()
             real_dt = now - last
             last = now
-            if self.world and not self._paused:
-                dt = min(real_dt, 0.25) * self.speed_factor
-                self.sim_time += dt
-                for r in self.robots.values():
-                    if r.active:
-                        await self._step_robot(r, dt)
-                self._tick += 1
-                if self._tick % self.telemetry_every == 0:
-                    for r in self.robots.values():  # parked units report too: routes start from real poses
-                        if r.active or self._tick % (self.telemetry_every * 5) == 0:
-                            await self.on_telemetry(self._frame(r))
+            try:
+                if self.world and not self._paused:
+                    dt = min(real_dt, 0.25) * self.speed_factor
+                    self.sim_time += dt
+                    for r in self.robots.values():
+                        if r.active:
+                            await self._step_robot(r, dt)
+                    self._tick += 1
+                    if self._tick % self.telemetry_every == 0:
+                        for r in self.robots.values():  # parked units report too: routes start from real poses
+                            if r.active or self._tick % (self.telemetry_every * 5) == 0:
+                                await self.on_telemetry(self._frame(r))
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - one bad tick must not stop the fleet (and must be seen)
+                log.exception("headless twin tick failed")
+                await asyncio.sleep(1.0)
             await asyncio.sleep(self.dt)
 
     async def _step_robot(self, r: RobotSim, dt: float) -> None:

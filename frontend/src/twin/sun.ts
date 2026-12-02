@@ -10,7 +10,7 @@ export function sunPosition(lat: number, doy: number, hour: number): { el: numbe
   return { el, az }
 }
 
-const NIGHT = new THREE.Color(0x0b1220), DAY = new THREE.Color(0x9ec9ee), OVERCAST = new THREE.Color(0x9aa0a6)
+const NIGHT = new THREE.Color(0x141c2e), DAY = new THREE.Color(0x9ec9ee), OVERCAST = new THREE.Color(0x9aa0a6)
 
 export interface Sky { sun: THREE.DirectionalLight; hemi: THREE.HemisphereLight; ambient: THREE.AmbientLight }
 
@@ -31,9 +31,10 @@ export function applySun(sky: Sky, scene: THREE.Scene, el: number, az: number, c
   sky.sun.target.position.copy(centre)
   sky.sun.target.updateMatrixWorld()
   const day = THREE.MathUtils.clamp(Math.sin(Math.max(el, 0)) * 2.2, 0, 1)
-  sky.sun.intensity = 0.15 + 1.9 * day * (1 - 0.6 * cloud)
-  sky.hemi.intensity = 0.2 + 0.7 * day
-  sky.ambient.intensity = 0.12 + 0.2 * day
+  // a readable night: the twin is a work tool, so the floor is a moonlit scene rather than black
+  sky.sun.intensity = 0.25 + 1.8 * day * (1 - 0.6 * cloud)
+  sky.hemi.intensity = 0.45 + 0.5 * day
+  sky.ambient.intensity = 0.3 + 0.12 * day
   const clear = DAY.clone().lerp(OVERCAST, cloud)
   ;(scene.background as THREE.Color).copy(NIGHT).lerp(clear, day)
   if (scene.fog instanceof THREE.Fog) scene.fog.color.copy(scene.background as THREE.Color)
