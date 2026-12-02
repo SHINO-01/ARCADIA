@@ -196,7 +196,15 @@ export class Lidar {
     ctx.fillStyle = '#e8efe9'
     ctx.beginPath(); ctx.moveTo(size / 2, size / 2 - 7); ctx.lineTo(size / 2 - 5, size / 2 + 5); ctx.lineTo(size / 2 + 5, size / 2 + 5); ctx.closePath(); ctx.fill()
     ctx.fillStyle = 'rgba(232,239,233,0.95)'; ctx.font = '9px ui-monospace, monospace'
-    for (const det of this.detections.slice(0, MAX_BEV_LABELS)) { const c = det.box.getCenter(new THREE.Vector3()); const [px, py] = toPx(c.x, c.y); if (px > 2 && px < size - 2 && py > 2 && py < size - 2) ctx.fillText(det.label.split(' ')[0] + (det.kind === 'bed' ? ' ' + det.label.split(' ')[1] : ''), px + 3, py - 3) }
+    const placed: [number, number][] = []
+    for (const det of this.detections) {   // a few labels, never on top of each other
+      if (placed.length >= MAX_BEV_LABELS) break
+      const c = det.box.getCenter(new THREE.Vector3()); const [px, py] = toPx(c.x, c.y)
+      if (px < 2 || px > size - 2 || py < 2 || py > size - 14) continue
+      if (placed.some(([qx, qy]) => Math.abs(qx - px) < 60 && Math.abs(qy - py) < 14)) continue
+      placed.push([px, py])
+      ctx.fillText(det.label.split(' ')[0] + (det.kind === 'bed' ? ' ' + det.label.split(' ')[1] : ''), px + 3, py - 3)
+    }
     ctx.fillStyle = 'rgba(170,185,175,0.9)'; ctx.font = '10px ui-monospace, monospace'
     ctx.fillText(`${r.toFixed(0)} m`, size / 2 + 4, 11)
   }

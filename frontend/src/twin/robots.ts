@@ -60,7 +60,7 @@ export function createRobot(type: string): RobotBody {
     const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 1.1), lam(0x3a3f44)); post.position.set(-0.6, 0, 1.3)
     const boom = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.12, 0.12), lam(0x3a3f44)); boom.position.set(-1.1, 0, 1.8)
     group.add(post, boom)
-    camera = { offset: new THREE.Vector3(0.9, 0, 1.3), pitch: -0.32 }
+    camera = { offset: new THREE.Vector3(1.3, 0, 1.4), pitch: -0.22 }
   } else {
     const wide = type === 'harvester_ugv'
     const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.8, 0.4), lam(color)); chassis.position.z = 0.42; group.add(chassis)
@@ -69,7 +69,7 @@ export function createRobot(type: string): RobotBody {
     if (wide) { const header = new THREE.Mesh(new THREE.BoxGeometry(0.3, 1.6, 0.3), lam(0xb24a3a)); header.position.set(0.85, 0, 0.3); group.add(header) }
     else if (type === 'seeder_ugv') { const drill = new THREE.Mesh(new THREE.BoxGeometry(0.25, 1.2, 0.25), lam(0x3a3f44)); drill.position.set(-0.8, 0, 0.35); group.add(drill) }
     else { const boom = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.5, 0.08), lam(0x3a3f44)); boom.position.set(0.75, 0, 0.5); group.add(boom) }
-    camera = { offset: new THREE.Vector3(0.5, 0, 1.3), pitch: -0.32 }
+    camera = { offset: new THREE.Vector3(1.0, 0, 1.35), pitch: -0.22 }
   }
   const ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.1, 24), new THREE.MeshBasicMaterial({ color: STATUS_COLOR.idle, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthTest: false }))
   ring.position.z = 0.03; ring.renderOrder = 19

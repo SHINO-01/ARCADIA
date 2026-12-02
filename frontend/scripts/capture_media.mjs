@@ -210,8 +210,13 @@ try {
     await clickText(gaia, 'button'); await sleep(1200)
     await waitText('Sow', 'button', 15000).catch(() => {})
     await clickText('Sow', 'button'); await sleep(1500)
-    await page.mouse.move(760, 330); await sleep(900)
-    await page.mouse.click(760, 330); await sleep(3500)                      // the dispatch beacon drops on the section
+    let target = [760, 330]
+    for (const [x, y] of [[760, 330], [760, 360], [760, 300], [700, 345], [820, 345], [760, 390], [760, 270]]) {   // a point that hovers a bed section
+      await page.mouse.move(x, y); await sleep(700)
+      const hover = await page.evaluate(() => [...document.querySelectorAll('div')].some((d) => d.className.includes('font-mono') && /tomato|wheat|maize|soy|lettuce/.test(d.textContent ?? '')))
+      if (hover) { target = [x, y]; break }
+    }
+    await page.mouse.click(target[0], target[1]); await sleep(3500)         // the dispatch beacon drops on the section
     await page.keyboard.press('f'); await sleep(6000)                         // Gaia sets off along the lanes
   })
 
@@ -308,7 +313,7 @@ try {
       await page.mouse.move(1040, 180); await sleep(1500)                 // the export buttons next to the farm name
       await page.select('select', ''); await sleep(2500)                   // + New farm: the map
       const input = await page.$('input[type="file"]')
-      if (input) { await input.uploadFile(kml); await sleep(4500) }
+      if (input) { await input.uploadFile(kml); await sleep(6000) }
     })
     rmSync(kml, { force: true })
     await page.select('select', live.id); await sleep(2000)
@@ -337,7 +342,7 @@ try {
     await waitText('Optimise layout', 'button', 420000)
     await record('15b-layout-and-crop', async () => {
       await sleep(1000); await clickText('Optimise layout', 'button')
-      await waitText('Re-optimise layout', 'button', 180000); await sleep(4000)   // the planned field appears in 3D
+      await waitText('Re-optimise layout', 'button', 480000); await sleep(4000)   // the planned field appears in 3D
       await drag(640, 650, 640, 420, 1500); await sleep(2500)
       await waitText('Processing tomato', 'span', 120000).catch(() => {}); await sleep(3000)
     }, { speed: 2, maxGif: 16 })

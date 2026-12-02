@@ -132,7 +132,7 @@ export class CameraRig {
       this.lookSmooth.lerp(_look, 1 - Math.exp(-dt * 5))
       this.camera.lookAt(this.lookSmooth)
     } else {
-      const off = cam?.offset ?? new THREE.Vector3(0.6, 0, 1.2), pitch = (cam?.pitch ?? -0.3) - 0.12
+      const off = cam?.offset ?? new THREE.Vector3(0.6, 0, 1.2), pitch = pose.z > 2 ? (cam?.pitch ?? -0.3) - 0.12 : Math.max(cam?.pitch ?? -0.3, -0.22)   // rovers: horizon in the upper third
       // offset in the robot frame -> world
       _want.set(pose.x + off.x * _fwd.x - off.y * _fwd.y, pose.y + off.x * _fwd.y + off.y * _fwd.x, pose.z + off.z)
       _look.copy(_want).addScaledVector(_fwd, 10 * Math.cos(pitch)).add(new THREE.Vector3(0, 0, 10 * Math.sin(pitch)))

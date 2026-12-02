@@ -192,7 +192,8 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
         if (!e) return
         dropLidar()
         const type = liveRegistry.get(robotId)?.type ?? e.bodies.get(robotId)?.group.userData.type ?? 'seeder_ugv'
-        const targets = () => [fs.beds, ...fs.group.children.filter((c) => c !== fs.beds && c !== fs.weeds && !c.name.startsWith('tracks')),
+        // beds are scanned through their slabs (cheap, one box per section); the instanced plants and row hedges are far too heavy to raycast
+        const targets = () => [fs.beds, ...fs.group.children.filter((c) => c !== fs.beds && c !== fs.weeds && !c.name.startsWith('tracks') && !c.name.startsWith('plants-') && c.name !== 'canopy'),
           ...(e.obstacles ? [e.obstacles] : []), ...[...e.bodies.entries()].filter(([id]) => id !== robotId).map(([, b]) => b.group)]
         const lidar = new Lidar(type === 'scout_uav' ? LIDAR_UAV : LIDAR_UGV, targets, groundAt, sectionInfo)
         e.scene.add(lidar.points, lidar.boxes, lidar.labels)
