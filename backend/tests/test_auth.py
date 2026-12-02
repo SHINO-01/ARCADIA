@@ -18,6 +18,17 @@ def test_session_token_roundtrip_and_tamper():
     assert verify_session(sign_session({"id": "u1", "username": "x", "role": "viewer"}, ttl_s=-1)) is None
 
 
+def test_revoked_user_session_is_rejected():
+    from app.core.auth import REVOKED
+    tok = sign_session({"id": "gone", "username": "gone", "role": "operator"})
+    assert verify_session(tok)
+    REVOKED.add("gone")
+    try:
+        assert verify_session(tok) is None
+    finally:
+        REVOKED.discard("gone")
+
+
 def test_roles():
     assert role_allows("viewer", "GET", "/api/fleet") and not role_allows("viewer", "POST", "/api/fleet/estop")
     assert role_allows("operator", "POST", "/api/fleet/estop") and not role_allows("operator", "POST", "/api/auth/users")

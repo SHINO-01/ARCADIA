@@ -16,6 +16,7 @@ import time
 from app.core.config import settings
 
 ROLES = ("viewer", "operator", "admin")
+REVOKED: set[str] = set()      # user ids deleted while their cookies are still valid (single API process)
 COOKIE = "arcadia_session"
 SESSION_TTL_S = 12 * 3600
 PBKDF2_ROUNDS = 240_000
@@ -62,7 +63,7 @@ def verify_session(token: str | None) -> dict | None:
         data = json.loads(_unb64(body))
     except (ValueError, json.JSONDecodeError):
         return None
-    if data.get("exp", 0) < time.time():
+    if data.get("exp", 0) < time.time() or data.get("sub") in REVOKED:
         return None
     return data
 

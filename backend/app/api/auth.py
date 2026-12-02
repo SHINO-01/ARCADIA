@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.auth import COOKIE, ROLES, SESSION_TTL_S, hash_password, sign_session, verify_password
+from app.core.auth import COOKIE, REVOKED, ROLES, SESSION_TTL_S, hash_password, sign_session, verify_password
 from app.core.config import settings
 from app.core.db import get_session
 from app.models import User
@@ -84,4 +84,5 @@ async def delete_user(user_id: str, request: Request, s: AsyncSession = Depends(
         raise HTTPException(404, "user not found")
     await s.delete(u)
     await s.commit()
+    REVOKED.add(user_id)
     return {"ok": True}
