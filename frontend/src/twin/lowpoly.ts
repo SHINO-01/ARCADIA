@@ -70,6 +70,7 @@ export function buildObstacles(obstacles: Analysis['imagery'] extends infer I ? 
       const walls = new THREE.Mesh(new THREE.ExtrudeGeometry(shape, { depth: h, bevelEnabled: false }),
         new THREE.MeshLambertMaterial({ color: WALLS[k % WALLS.length], flatShading: true }))
       walls.position.z = z
+      walls.userData.kind = 'building'; walls.userData.label = `building ${Math.round(o.area_m2)} m²`
       const roof = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshLambertMaterial({ color: ROOFS[k % ROOFS.length] }))
       roof.position.z = z + h + 0.02
       group.add(walls, roof)
@@ -77,6 +78,7 @@ export function buildObstacles(obstacles: Analysis['imagery'] extends infer I ? 
       const shape = new THREE.Shape(ring.map(([x, y]) => new THREE.Vector2(x, y)))
       const water = new THREE.Mesh(new THREE.ShapeGeometry(shape), new THREE.MeshLambertMaterial({ color: 0x3f7fb3 }))
       water.position.z = z + 0.05
+      water.userData.kind = 'water'
       group.add(water)
     } else {  // trees: a cone every ~6 m inside the stand
       const minx = Math.min(...xs), maxx = Math.max(...xs), miny = Math.min(...ys), maxy = Math.max(...ys)
@@ -89,8 +91,10 @@ export function buildObstacles(obstacles: Analysis['imagery'] extends infer I ? 
         const gz = groundAt(jx, jy)
         const crown = new THREE.Mesh(new THREE.ConeGeometry(r, hgt, 6), leafMats[n % leafMats.length])
         crown.rotation.x = Math.PI / 2; crown.position.set(jx, jy, gz + hgt / 2 + 0.8)
+        crown.userData.kind = 'tree'; crown.userData.label = `tree ${hgt.toFixed(0)} m`
         const trunk = new THREE.Mesh(new THREE.CylinderGeometry(0.25, 0.3, 1.2, 5), trunkMat)
         trunk.rotation.x = Math.PI / 2; trunk.position.set(jx, jy, gz + 0.6)
+        trunk.userData.kind = 'tree'; trunk.userData.label = crown.userData.label
         group.add(crown, trunk)
       }
     }

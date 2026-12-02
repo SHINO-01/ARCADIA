@@ -3,6 +3,7 @@ import * as THREE from 'three'
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js'
 import { INFRA_COLOR, TRACK_COLOR } from '../lib/types'
 import type { WorldConfig } from '../lib/world'
+import { loadModel } from './robots'
 
 export interface FarmScene {
   group: THREE.Group
@@ -81,7 +82,19 @@ export function buildFarm(world: WorldConfig, groundAt: (x: number, y: number) =
     const z = groundAt(site.x, site.y)
     const pad = new THREE.Mesh(new THREE.BoxGeometry(6, 6, 0.12), new THREE.MeshLambertMaterial({ color: 0x6b6f72 }))
     pad.position.set(site.x, site.y, z + 0.06)
+    pad.name = 'tracks-pad'  // flat: the LiDAR treats it as ground
     group.add(pad)
+    const structure = new THREE.Group()                      // primitives now, a low-poly model when one loads
+    structure.userData.kind = 'yard'
+    structure.position.set(site.x, site.y, z)
+    group.add(structure)
+    loadModel(site.kind).then((model) => {
+      if (!model) return
+      structure.children.slice().forEach((o) => { o.visible = false })
+      if (site.kind === 'solar_dock') model.position.y = 1.2
+      if (site.kind === 'wind_dock') model.position.y = 2.2
+      structure.add(model)
+    })
     const colour = new THREE.Color(INFRA_COLOR[site.kind] ?? '#9aa3a7')
     if (site.kind === 'solar_dock') {
       const panel = new THREE.Mesh(new THREE.BoxGeometry(3.2, 2.0, 0.08), new THREE.MeshLambertMaterial({ color: 0x1d2b4f }))
@@ -89,7 +102,8 @@ export function buildFarm(world: WorldConfig, groundAt: (x: number, y: number) =
       panel.position.set(site.x, site.y + 1.4, z + 1.6)
       const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.08, 0.1, 1.6, 8), new THREE.MeshLambertMaterial({ color: colour }))
       mast.rotation.x = Math.PI / 2; mast.position.set(site.x, site.y + 1.4, z + 0.8)
-      group.add(panel, mast)
+      panel.position.sub(structure.position); mast.position.sub(structure.position)
+      structure.add(panel, mast)
     } else if (site.kind === 'wind_dock') {
       const mast = new THREE.Mesh(new THREE.CylinderGeometry(0.12, 0.22, 9, 10), new THREE.MeshLambertMaterial({ color: 0xd8dde0 }))
       mast.rotation.x = Math.PI / 2; mast.position.set(site.x, site.y + 2.2, z + 4.5)
@@ -101,17 +115,18 @@ export function buildFarm(world: WorldConfig, groundAt: (x: number, y: number) =
         hub.add(arm)
       }
       hub.userData.spin = true
-      group.add(mast, hub)
+      mast.position.sub(structure.position); hub.position.sub(structure.position)
+      structure.add(mast, hub)
     } else if (site.kind === 'storage') {
       const shed = new THREE.Mesh(new THREE.BoxGeometry(5, 4, 2.6), new THREE.MeshLambertMaterial({ color: colour }))
-      shed.position.set(site.x, site.y, z + 1.3)
-      group.add(shed)
+      shed.position.set(0, 0, 1.3)
+      structure.add(shed)
     } else if (site.kind === 'repair_station') {
       const shed = new THREE.Mesh(new THREE.BoxGeometry(4.5, 4, 2.4), new THREE.MeshLambertMaterial({ color: colour }))
-      shed.position.set(site.x, site.y, z + 1.2)
       const roof = new THREE.Mesh(new THREE.ConeGeometry(3.4, 1.2, 4), new THREE.MeshLambertMaterial({ color: 0x4a4f54 }))
-      roof.rotation.x = Math.PI / 2; roof.rotation.y = Math.PI / 4; roof.position.set(site.x, site.y, z + 3.0)
-      group.add(shed, roof)
+      roof.rotation.x = Math.PI / 2; roof.rotation.y = Math.PI / 4; roof.position.set(0, 0, 3.0)
+      shed.position.set(0, 0, 1.2)
+      structure.add(shed, roof)
     }
   }
 

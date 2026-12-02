@@ -4,11 +4,11 @@
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { clsx } from 'clsx'
-import { Box, Camera, Crosshair, Eye, Palette, Video } from 'lucide-react'
+import { Box, Camera, Crosshair, Eye, Palette, Radar, Video } from 'lucide-react'
 import { api } from '../lib/api'
 import { ROBOT_COLOR } from '../lib/types'
 import { worldApi } from '../lib/world'
-import { fieldDirty, fieldVisuals, liveRegistry, useLive } from '../store/live'
+import { fieldDirty, fieldVisuals, liveRegistry, sectionOverrides, useLive } from '../store/live'
 import { useUI } from '../store/ui'
 import { useWorld } from '../store/world'
 import { Segmented } from '../components/ui'
@@ -17,6 +17,7 @@ import { CAM_MODES, CameraRig, type CamMode } from './cameras'
 import { buildFarm, disposeObject, type FarmScene } from './farm'
 import { Origin, lerpAngle } from './geo'
 import { buildLowPolyTerrain, buildObstacles, fieldRing } from './lowpoly'
+import { LIDAR_UAV, LIDAR_UGV, Lidar, type Detection } from './lidar'
 import { animateRobot, createRobot, type RobotBody } from './robots'
 import { applySun, makeSky, sunPosition } from './sun'
 import { buildTerrain, heightSampler } from './terrain'
@@ -24,7 +25,7 @@ import { buildTerrain, heightSampler } from './terrain'
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1)
 
 type Style = 'lowpoly' | 'satellite'
-interface Engine { rig: CameraRig; bodies: Map<string, RobotBody>; farm: FarmScene; terrain: THREE.Mesh; obstacles: THREE.Group | null; scene: THREE.Scene; origin: Origin; groundAt: (x: number, y: number) => number; restyle: (s: Style) => Promise<void> }
+interface Engine { rig: CameraRig; bodies: Map<string, RobotBody>; farm: FarmScene; terrain: THREE.Mesh; obstacles: THREE.Group | null; scene: THREE.Scene; origin: Origin; groundAt: (x: number, y: number) => number; restyle: (s: Style) => Promise<void>; lidar: Lidar | null; lidarFor: string | null; makeLidar: (robotId: string) => void; dropLidar: () => void }
 
 export function Twin3D() {
   const farm = useUI((s) => s.farm)
@@ -35,6 +36,10 @@ export function Twin3D() {
   const bridge = useLive((s) => s.bridge)
   const [mode, setMode] = useState<CamMode>('overview')
   const [style, setStyle] = useState<Style>('lowpoly')
+  const [lidarOn, setLidarOn] = useState(true)
+  const [scan, setScan] = useState<{ pts: number; objs: Detection[] }>({ pts: 0, objs: [] })
+  const bevRef = useRef<HTMLCanvasElement>(null)
+  const lidarRef = useRef(true)
   const [physics, setPhysics] = useState(false)
   const [loaded, setLoaded] = useState<string | null>(null)   // farm id whose scene is built
   const [error, setError] = useState('')
@@ -50,7 +55,7 @@ export function Twin3D() {
   const tracked = selectedRobot && fleet[selectedRobot]?.active ? selectedRobot : (active[0]?.id ?? null)
   const live = !!farm && farm.status === 'active'
   const status = !live ? 'idle' : error ? 'error' : loaded === farm.id ? 'ready' : 'loading'
-  useEffect(() => { trackedRef.current = tracked; modeRef.current = mode; styleRef.current = style })
+  useEffect(() => { trackedRef.current = tracked; modeRef.current = mode; styleRef.current = style; lidarRef.current = lidarOn })
 
   // keyboard: camera modes (ignored while typing)
   useEffect(() => {
@@ -124,7 +129,29 @@ export function Twin3D() {
       scene.fog = new THREE.Fog(0x9ec9ee, span * 2, span * 6)
       rig.setFarm(centre, span)
       rig.setMode(modeRef.current)
-      engine.current = { rig, bodies, farm: fs, terrain, obstacles, scene, origin, groundAt, restyle }
+      const sectionInfo = (i: number) => {
+        const sec = world.sections[i]
+        if (!sec) return null
+        const state = String(sectionOverrides.get(sec.id)?.state ?? 'fallow')
+        const h = Math.max(0.3, fieldVisuals.get(sec.id)?.[0] ?? 0.3)
+        const c = Math.abs(Math.cos(sec.angle)), s = Math.abs(Math.sin(sec.angle))
+        const hx = (sec.length * c + sec.width * s) / 2, hy = (sec.length * s + sec.width * c) / 2
+        const z = fs.ground[i]
+        return { id: sec.id, label: `${sec.id} ${sec.crop} · ${state}`, box: new THREE.Box3(new THREE.Vector3(sec.x - hx, sec.y - hy, z), new THREE.Vector3(sec.x + hx, sec.y + hy, z + h)) }
+      }
+      const dropLidar = () => { const e = engine.current; if (!e?.lidar) return; e.scene.remove(e.lidar.points, e.lidar.boxes, e.lidar.labels); e.lidar.dispose(); e.lidar = null; e.lidarFor = null }
+      const makeLidar = (robotId: string) => {
+        const e = engine.current
+        if (!e) return
+        dropLidar()
+        const type = liveRegistry.get(robotId)?.type ?? e.bodies.get(robotId)?.group.userData.type ?? 'seeder_ugv'
+        const targets = () => [fs.beds, ...fs.group.children.filter((c) => c !== fs.beds && c !== fs.weeds && !c.name.startsWith('tracks')),
+          ...(e.obstacles ? [e.obstacles] : []), ...[...e.bodies.entries()].filter(([id]) => id !== robotId).map(([, b]) => b.group)]
+        const lidar = new Lidar(type === 'scout_uav' ? LIDAR_UAV : LIDAR_UGV, targets, groundAt, sectionInfo)
+        e.scene.add(lidar.points, lidar.boxes, lidar.labels)
+        e.lidar = lidar; e.lidarFor = robotId
+      }
+      engine.current = { rig, bodies, farm: fs, terrain, obstacles, scene, origin, groundAt, restyle, lidar: null, lidarFor: null, makeLidar, dropLidar }
       setError('')
       setLoaded(farm.id)
       loop(performance.now())
@@ -162,6 +189,16 @@ export function Twin3D() {
       const tb = trackedRef.current ? e.bodies.get(trackedRef.current) : null
       const pose = t && tb ? { x: tb.group.position.x, y: tb.group.position.y, z: tb.group.position.z, heading: tb.group.rotation.z } : null
       e.rig.update(dt, pose, tb?.camera ?? null)
+      // LiDAR: around the tracked robot in follow and POV views
+      const wantLidar = lidarRef.current && (modeRef.current === 'follow' || modeRef.current === 'pov') && !!trackedRef.current && !!pose
+      if (wantLidar) {
+        if (e.lidarFor !== trackedRef.current) e.makeLidar(trackedRef.current!)
+        if (e.lidar && pose && e.lidar.step(pose)) {
+          const bev = bevRef.current
+          if (bev) e.lidar.drawBev(bev.getContext('2d')!, pose, bev.width)
+          setScan({ pts: e.lidar.pointCount, objs: e.lidar.objects.slice(0, 7) })
+        }
+      } else if (e.lidar) { e.dropLidar(); setScan({ pts: 0, objs: [] }) }
       renderer.render(e.scene, e.rig.camera)
       frames++
       if (now - lastFps > 1000) { setStats({ fps: frames, tris: renderer.info.render.triangles }); frames = 0; lastFps = now }
@@ -248,6 +285,8 @@ export function Twin3D() {
         <span className="mx-1 h-4 w-px bg-line" />
         <Eye size={11} className="text-fg-3" />
         {active.map((r) => <button key={r.id} className={clsx('rounded px-1.5 py-0.5', tracked === r.id ? 'bg-leaf-2/20 text-leaf' : 'text-fg-2 hover:bg-line')} onClick={() => pick(r.id)}>{r.id}</button>)}
+        <span className="mx-1 h-4 w-px bg-line" />
+        <button className={clsx('rounded px-1.5 py-0.5', lidarOn ? 'bg-leaf-2/20 text-leaf' : 'text-fg-2 hover:bg-line')} title="Simulated LiDAR around the tracked robot (follow and POV views)" onClick={() => setLidarOn((v) => !v)}><Radar size={11} className="mr-1 inline" />LiDAR</button>
         {rosLive && <><span className="mx-1 h-4 w-px bg-line" /><button className="rounded px-1.5 py-0.5 text-fg-2 hover:bg-line" title="Webots' own camera (video stream)" onClick={() => setPhysics(true)}><Video size={11} className="mr-1 inline" />physics camera</button></>}
       </div>
       {trackedRobot && status === 'ready' && (
@@ -258,6 +297,14 @@ export function Twin3D() {
           <span className="mono text-fg-2">{Math.round(trackedRobot.battery_pct)}%</span>
           {trackedRobot.current_mission_id && <span className="mono text-fg-3">mission</span>}
           <span className="flex items-center gap-1 text-fg-3"><Crosshair size={11} />click the ground to send it there</span>
+        </div>)}
+      {lidarOn && (mode === 'follow' || mode === 'pov') && status === 'ready' && (
+        <div className="pointer-events-none absolute right-2 top-12 flex flex-col items-end gap-1.5">
+          <canvas ref={bevRef} width={190} height={190} className="rounded-md border border-line" />
+          <div className="w-[190px] rounded-md border border-line bg-bg/85 px-2 py-1.5 text-[10px]">
+            <div className="mb-1 flex items-center gap-1 text-fg-3"><Radar size={10} />LiDAR · {scan.pts} pts · {scan.objs.length ? `${scan.objs.length}+ objects` : 'no objects'}</div>
+            {scan.objs.map((o, i) => <div key={i} className="flex justify-between gap-2"><span className="truncate text-fg">{o.label}</span><span className="num shrink-0 text-fg-3">{o.dist.toFixed(1)} m</span></div>)}
+          </div>
         </div>)}
       <div className="pointer-events-none absolute bottom-2 right-2 rounded bg-bg/70 px-2 py-0.5 text-[10px] text-fg-3">
         <span className="mono">{stats.fps} fps · {(stats.tris / 1000).toFixed(0)}k tris</span> · Imagery © Esri, Maxar, Earthstar Geographics

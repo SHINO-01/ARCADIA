@@ -1,0 +1,83 @@
+{
+  "scout_uav": {
+    "file": "scout_uav.glb",
+    "size": 0.9,
+    "yaw": -90,
+    "vertical": false,
+    "title": "Drone",
+    "licence": "CC-BY 3.0",
+    "tris": 4564
+  },
+  "seeder_ugv": {
+    "file": "seeder_ugv.glb",
+    "size": 1.6,
+    "yaw": -90,
+    "vertical": false,
+    "title": "Rover",
+    "licence": "CC0 1.0",
+    "tris": 5242
+  },
+  "cropcare_ugv": {
+    "file": "cropcare_ugv.glb",
+    "size": 1.4,
+    "yaw": -90,
+    "vertical": false,
+    "title": "Rover",
+    "licence": "CC0 1.0",
+    "tris": 2772
+  },
+  "harvester_ugv": {
+    "file": "harvester_ugv.glb",
+    "size": 2.2,
+    "yaw": -90,
+    "vertical": false,
+    "title": "Tractor",
+    "licence": "CC-BY 3.0",
+    "tris": 2766
+  },
+  "logistics_agv": {
+    "file": "logistics_agv.glb",
+    "size": 2.4,
+    "yaw": -90,
+    "vertical": false,
+    "title": "Bulldozer",
+    "licence": "CC-BY 3.0",
+    "tris": 2518
+  },
+  "solar_dock": {
+    "file": "solar_dock.glb",
+    "size": 3.4,
+    "yaw": 0,
+    "vertical": false,
+    "title": "Solar Panel Ground",
+    "licence": "CC0 1.0",
+    "tris": 372
+  },
+  "wind_dock": {
+    "file": "wind_dock.glb",
+    "size": 9,
+    "yaw": 0,
+    "vertical": true,
+    "title": "Wind turbine",
+    "licence": "CC-BY 3.0",
+    "tris": 348
+  },
+  "storage": {
+    "file": "storage.glb",
+    "size": 6.5,
+    "yaw": 0,
+    "vertical": false,
+    "title": "Barn",
+    "licence": "CC0 1.0",
+    "tris": 2070
+  },
+  "repair_station": {
+    "file": "repair_station.glb",
+    "size": 6,
+    "yaw": 0,
+    "vertical": false,
+    "title": "Open Barn",
+    "licence": "CC0 1.0",
+    "tris": 1612
+  }
+}

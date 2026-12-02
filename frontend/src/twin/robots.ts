@@ -4,11 +4,41 @@ import * as THREE from 'three'
 import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js'
 import { ROBOT_COLOR, STATUS_COLOR } from '../lib/types'
 
-/** Optional low-poly models: `public/models/<type>.glb` (credits in public/models/CREDITS.md). When one
- * exists it replaces the procedural body; Z-up, metres, facing +x. Missing files are silently skipped. */
-const MODEL_URL = (type: string) => `/models/${type}.glb`
-const modelProbe = new Map<string, Promise<boolean>>()
+/** Optional low-poly models from public/models/manifest.json (credits in CREDITS.md): each entry is
+ * normalised from glTF's Y-up to the scene's Z-up, scaled to `size` metres, yawed to face +x and set
+ * on the ground. A slot without a model keeps its procedural body. */
+interface ModelSpec { file: string; size: number; yaw: number; vertical?: boolean }
+let manifest: Promise<Record<string, ModelSpec>> | null = null
 const loader = new GLTFLoader()
+const cache = new Map<string, Promise<THREE.Object3D | null>>()
+
+export function loadModel(slot: string): Promise<THREE.Object3D | null> {
+  manifest ??= fetch('/models/manifest.json').then((r) => (r.ok ? r.json() : {})).catch(() => ({}))
+  if (!cache.has(slot)) {
+    cache.set(slot, manifest.then((m) => {
+      const spec = m[slot]
+      if (!spec) return null
+      return new Promise<THREE.Object3D | null>((resolve) => loader.load(`/models/${spec.file}`, (gltf) => {
+        const model = gltf.scene
+        model.rotation.x = Math.PI / 2                                   // Y-up -> Z-up
+        model.rotation.z = (spec.yaw * Math.PI) / 180
+        model.updateMatrixWorld(true)
+        const box = new THREE.Box3().setFromObject(model)
+        const ext = box.getSize(new THREE.Vector3())
+        const longest = spec.vertical ? ext.z : Math.max(ext.x, ext.y)
+        const k = spec.size / Math.max(1e-6, longest)
+        const wrap = new THREE.Group()
+        wrap.add(model)
+        wrap.scale.setScalar(k)
+        const c = box.getCenter(new THREE.Vector3())
+        model.position.set(-c.x, -c.y, -box.min.z)                      // centred, resting on z = 0
+        wrap.traverse((o) => { const mm = o as THREE.Mesh; if (mm.isMesh) { mm.castShadow = false; mm.receiveShadow = false } })
+        resolve(wrap)
+      }, undefined, () => resolve(null)))
+    }))
+  }
+  return cache.get(slot)!.then((o) => (o ? o.clone() : null))
+}
 
 export interface RobotBody {
   group: THREE.Group
@@ -73,12 +103,6 @@ export function createRobot(type: string): RobotBody {
     group.add(model)
   })
   return body
-}
-
-async function loadModel(type: string): Promise<THREE.Object3D | null> {
-  if (!modelProbe.has(type)) modelProbe.set(type, fetch(MODEL_URL(type), { method: 'HEAD' }).then((r) => r.ok && (r.headers.get('content-type') ?? '').includes('model')).catch(() => false))
-  if (!(await modelProbe.get(type))) return null
-  return new Promise((resolve) => loader.load(MODEL_URL(type), (gltf) => resolve(gltf.scene), undefined, () => resolve(null)))
 }
 
 export function animateRobot(body: RobotBody, dt: number, speed: number, airborne: boolean, status: string, now: number, selected: boolean) {
