@@ -12,6 +12,7 @@
  */
 import { execFileSync } from 'node:child_process'
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import puppeteer from 'puppeteer-core'
 
@@ -40,7 +41,8 @@ const USER = process.env.ARCADIA_USER ?? 'Admin', PASS = process.env.ARCADIA_PAS
 const browser = await puppeteer.launch({
   executablePath: CHROME, headless: false, protocolTimeout: 240000, defaultViewport: { width: W, height: H },
   userDataDir: `/tmp/arcadia-capture-${process.pid}`,
-  args: [`--window-size=${W},${H + 80}`, '--window-position=40,40', '--no-first-run', '--disable-infobars', '--hide-scrollbars', '--autoplay-policy=no-user-gesture-required'],
+  args: [`--window-size=${W},${H + 80}`, '--window-position=40,40', '--no-first-run', '--disable-infobars', '--hide-scrollbars', '--autoplay-policy=no-user-gesture-required',
+    '--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling'],
 })
 let page
 // a WebGL tab can crash under screencast + screenshot load: (re)open the dashboard in a fresh tab
@@ -60,7 +62,7 @@ await openPage()
 const alive = async () => { if (!page || page.isClosed()) { console.warn('  (tab gone: reopening)'); await openPage() } }
 const still = async (name) => { try { await alive(); await page.screenshot({ path: `${OUT}${name}.png` }) } catch (e) { console.warn(`  (still ${name} failed: ${e.message})`); await openPage() } }
 
-const view = async (key, ms = 1500) => { await page.keyboard.press(key); await sleep(ms) }
+const view = async (k, ms = 1500) => { await page.evaluate((k) => window.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })), k); await sleep(ms) }
 const tidy = () => page.evaluate(() => { for (const el of document.querySelectorAll('span.mono')) if (/fps/.test(el.textContent ?? '')) el.parentElement?.classList.add('capture-hide') })
 /** Camera mode and tracked robot through the twin's toolbar (buttons by exact text), verified on the breadcrumb; the key is the fallback. */
 const cam = async (mode, ms = 1500) => {
@@ -70,7 +72,7 @@ const cam = async (mode, ms = 1500) => {
     await sleep(400)
     const ok = await page.evaluate((l) => [...document.querySelectorAll('div')].some((d) => (d.textContent ?? '').trim().startsWith(`3D twin · ${l}`)), label)
     if (ok) break
-    await page.keyboard.press(mode); await sleep(400)
+    await page.evaluate((k) => window.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })), mode); await sleep(400)
   }
   await sleep(ms)
 }
@@ -78,6 +80,28 @@ const track = async (robotId, ms = 600) => {
   await page.evaluate((id) => { const b = [...document.querySelectorAll('button')].find((e) => e.textContent?.trim() === id); b?.click() }, robotId)
   await sleep(ms)
 }
+/** Inputs synthesised inside the page (DOM events), so they take effect at once even if CDP input dispatch stalls. */
+const key = async (k, ms = 150, mods = {}) => { await page.evaluate((k, mods) => { window.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true, ...mods })) }, k, mods); await sleep(ms) }
+const canvasEvt = async (type, x, y, init = {}) => page.evaluate((type, x, y, init) => {
+  const c = [...document.querySelectorAll('canvas')].sort((a, b) => b.width * b.height - a.width * a.height)[0]
+  if (!c) return false
+  const r = c.getBoundingClientRect()
+  const common = { bubbles: true, cancelable: true, clientX: r.left + x, clientY: r.top + y, ...init }
+  c.dispatchEvent(type === 'wheel' ? new WheelEvent('wheel', common) : type === 'contextmenu' || type === 'dblclick' ? new MouseEvent(type, common) : new PointerEvent(type, { pointerId: 1, pointerType: 'mouse', isPrimary: true, ...common }))
+  return true
+}, type, x, y, init)
+// x, y are relative to the 3D canvas
+const lclick = async (x, y, ms = 400) => { await canvasEvt('pointerdown', x, y, { button: 0, buttons: 1 }); await canvasEvt('pointerup', x, y, { button: 0, buttons: 0 }); await sleep(ms) }
+const rclick = async (x, y, ms = 400, shift = false) => { await canvasEvt('pointerdown', x, y, { button: 2, buttons: 2, shiftKey: shift }); await canvasEvt('pointerup', x, y, { button: 2, buttons: 0, shiftKey: shift }); await canvasEvt('contextmenu', x, y, { button: 2, shiftKey: shift }); await sleep(ms) }
+const hover = async (x, y, ms = 300) => { await canvasEvt('pointermove', x, y, { buttons: 0 }); await sleep(ms) }
+const zoom = async (x, y, dy, ticks = 1, ms = 80) => { for (let i = 0; i < ticks; i++) { await canvasEvt('wheel', x, y, { deltaY: dy, deltaMode: 0 }); await sleep(ms) } }
+const typeInto = async (selector, text, perChar = 60) => {   // React-compatible typing: native value setter + input event, one character at a time
+  for (let i = 1; i <= text.length; i++) {
+    await page.evaluate((sel, v) => { const el = document.querySelector(sel); if (!el) return; const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })) }, selector, text.slice(0, i))
+    await sleep(perChar)
+  }
+}
+const scrollPanel = async (selector, to, ms = 1500) => { await page.evaluate((sel, to) => { const el = document.querySelector(sel); if (el) el.scrollTo({ top: to, behavior: 'smooth' }) }, selector, to); await sleep(ms) }
 const clickText = async (text, tag = 'button') => {
   const ok = await page.evaluate((text, tag) => {
     const el = [...document.querySelectorAll(tag)].find((e) => e.textContent?.trim().startsWith(text))
@@ -96,28 +120,40 @@ const drag = async (x0, y0, x1, y1, ms = 2000, steps = 60) => {
   await page.mouse.up()
 }
 const wheel = async (x, y, dy, ticks = 1) => { await page.mouse.move(x, y); for (let i = 0; i < ticks; i++) { await page.mouse.wheel({ deltaY: dy }); await sleep(80) } }
-const record = async (name, fn, { speed = 1, maxGif = 12 } = {}) => {
+/** Wall-clock recorder: JPEG screenshots at a steady rate for as long as `fn` runs, each stamped with
+ * the real time it was taken, assembled by ffmpeg with those exact durations. (Chrome's own screencast
+ * only emits frames when it decides the page changed, which made clips freeze or run short.) */
+const grab = async (pg, name, fn, { speed = 1, maxGif = 12, fps = 10 } = {}) => {
   console.log(`▶ ${name}`)
-  await alive()
-  const webm = `${OUT}${name}.webm`
-  let rec
+  const dir = `${tmpdir()}/arcadia-frames-${process.pid}-${name}`
+  rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true })
+  const frames = []
+  let running = true, failed = null
+  const shooter = (async () => {
+    const t0 = Date.now()
+    while (running) {
+      const t = Date.now()
+      try { const buf = await pg.screenshot({ type: 'jpeg', quality: 82 }); const f = `f${String(frames.length).padStart(5, '0')}.jpg`; writeFileSync(`${dir}/${f}`, buf); frames.push({ f, t: t - t0 }) } catch (e) { failed = e; break }
+      const wait = 1000 / fps - (Date.now() - t)
+      if (wait > 0) await sleep(wait)
+    }
+    frames.push({ f: null, t: Date.now() - t0 })
+  })()
+  try { await fn() } catch (e) { console.warn(`  (${name} failed: ${e.message})`) }
+  running = false
+  await shooter
+  if (failed || frames.length < 3) { console.warn(`  (${name}: no usable frames${failed ? `: ${failed.message}` : ''})`); rmSync(dir, { recursive: true, force: true }); if (pg === page) await openPage(); return }
+  // ffmpeg concat demuxer: each frame shown for the real time until the next one, divided by `speed`
+  const list = frames.slice(0, -1).map((fr, i) => `file '${dir}/${fr.f}'\nduration ${Math.max(0.02, (frames[i + 1].t - fr.t) / 1000 / speed).toFixed(3)}`).join('\n') + `\nfile '${dir}/${frames[frames.length - 2].f}'\n`
+  writeFileSync(`${dir}/list.txt`, list)
   try {
-    rec = await page.screencast({ path: webm })
-    await fn()
-  } catch (e) {
-    console.warn(`  (${name} failed: ${e.message})`)
-    try { await rec?.stop() } catch { /* tab gone */ }
-    await openPage()
-    return
-  }
-  try { await rec.stop() } catch { /* tab gone */ }
-  const pts = speed === 1 ? '' : `setpts=${1 / speed}*PTS,`
-  try {
-    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', webm, '-t', String(maxGif), '-vf', `${pts}fps=12,scale=720:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=160[p];[s1][p]paletteuse=dither=bayer:bayer_scale=4`, `${OUT}${name}.gif`])
-    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', webm, '-vf', `${pts}fps=30,scale=1280:-2`, '-c:v', 'libx264', '-preset', 'slow', '-crf', '26', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', `${OUT}${name}.mp4`])
-  } catch (e) { console.warn(`  (${name}: recording unusable, the tab probably crashed: ${String(e.message).split('\n')[0]})`); await openPage() }
-  rmSync(webm, { force: true })
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', `${dir}/list.txt`, '-t', String(maxGif), '-vf', `fps=12,scale=720:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=160[p];[s1][p]paletteuse=dither=bayer:bayer_scale=4`, `${OUT}${name}.gif`])
+    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-f', 'concat', '-safe', '0', '-i', `${dir}/list.txt`, '-vf', 'fps=30,scale=1280:-2', '-c:v', 'libx264', '-preset', 'slow', '-crf', '26', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', `${OUT}${name}.mp4`])
+    console.log(`  ${frames.length - 1} frames, ${((frames[frames.length - 1].t) / 1000).toFixed(1)} s`)
+  } catch (e) { console.warn(`  (${name}: encode failed: ${String(e.message).split('\n')[0]})`) }
+  rmSync(dir, { recursive: true, force: true })
 }
+const record = async (name, fn, opts) => { await alive(); await grab(page, name, fn, opts) }
 
 // ------------------------------------------------------------------ scene preparation
 const wanted = new Set(process.argv.slice(2))
@@ -170,25 +206,24 @@ try {
     const ctx = await browser.createBrowserContext()
     const p2 = await ctx.newPage(); await p2.setViewport({ width: W, height: H })
     await p2.goto(BASE, { waitUntil: 'networkidle2' }); await sleep(1200)
-    const rec = await p2.screencast({ path: `${OUT}01-sign-in.webm` })
-    await sleep(800)
-    await p2.type('input[autocomplete="username"]', USER, { delay: 70 }); await sleep(300)
-    await p2.type('input[type="password"]', PASS, { delay: 70 }); await sleep(400)
-    await p2.keyboard.press('Enter'); await sleep(5000)
-    await rec.stop(); await p2.close(); await ctx.close()
-    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', `${OUT}01-sign-in.webm`, '-vf', 'fps=12,scale=720:-1:flags=lanczos,split[s0][s1];[s0]palettegen=max_colors=160[p];[s1][p]paletteuse=dither=bayer:bayer_scale=4', `${OUT}01-sign-in.gif`])
-    execFileSync('ffmpeg', ['-y', '-loglevel', 'error', '-i', `${OUT}01-sign-in.webm`, '-vf', 'fps=30,scale=1280:-2', '-c:v', 'libx264', '-preset', 'slow', '-crf', '26', '-pix_fmt', 'yuv420p', '-movflags', '+faststart', `${OUT}01-sign-in.mp4`])
-    rmSync(`${OUT}01-sign-in.webm`)
-    console.log('▶ 01-sign-in')
+    const typeIn = async (sel, text) => { for (let i = 1; i <= text.length; i++) { await p2.evaluate((s, v) => { const el = document.querySelector(s); const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set; set.call(el, v); el.dispatchEvent(new Event('input', { bubbles: true })) }, sel, text.slice(0, i)); await sleep(70) } }
+    await grab(p2, '01-sign-in', async () => {
+      await sleep(800)
+      await typeIn('input[autocomplete="username"]', USER); await sleep(300)
+      await typeIn('input[type="password"]', PASS); await sleep(400)
+      await p2.evaluate(() => { const b = [...document.querySelectorAll('button')].find((e) => e.textContent?.trim() === 'Sign in'); b?.click() }); await sleep(5000)
+    })
+    await p2.close(); await ctx.close()
   }
 
   // ---------------------------------------------------------------- 02 the farm, live, in 3D (Farm view with the finished wizard)
   if (want('02-farm-live')) await record('02-farm-live', async () => {
     await view('1', 6000); await tidy()
     await cam('o', 600)
-    await drag(900, 420, 760, 340, 3500, 80)
+    for (let i = 0; i < 6; i++) await key('ArrowUp', 160)
+    for (let i = 0; i < 4; i++) await key('ArrowLeft', 160)
     await sleep(800)
-    await wheel(860, 420, -300, 4); await sleep(3000)
+    await zoom(500, 330, -300, 4); await sleep(3000)
   })
   await still('setup-wizard')
 
@@ -196,11 +231,12 @@ try {
   if (want('03-operations-map')) await record('03-operations-map', async () => {
     await view('3', 6000); await tidy()
     await cam('o', 500)
-    for (let i = 0; i < 8; i++) { await page.keyboard.press('ArrowUp'); await sleep(120) }
+    for (let i = 0; i < 10; i++) await key('ArrowUp', 140)
+    for (let i = 0; i < 6; i++) await key('ArrowRight', 140)
     await sleep(800)
-    await wheel(860, 420, -300, 5); await sleep(1500)
+    await zoom(500, 330, -300, 5); await sleep(1500)
     await track(gaia, 2500)
-    await wheel(860, 420, 300, 3); await sleep(2000)
+    await zoom(500, 330, 300, 3); await sleep(2000)
   })
 
   // ---------------------------------------------------------------- 04 RTS orders: right-click to move, shift+right-click waypoints, Patrol
@@ -209,12 +245,11 @@ try {
     await track(gaia, 1200)
     await cam('f', 2500)
     await cam('o', 1500)
-    await page.mouse.click(760, 330, { button: 'right' }); await sleep(3500)
-    await page.keyboard.down('Shift')
-    await page.mouse.click(700, 420, { button: 'right' }); await sleep(700)
-    await page.mouse.click(900, 460, { button: 'right' }); await sleep(700)
-    await page.mouse.click(950, 300, { button: 'right' }); await sleep(700)
-    await page.keyboard.up('Shift'); await sleep(1200)
+    await rclick(360, 240, 3500)
+    await rclick(300, 330, 700, true)
+    await rclick(500, 370, 700, true)
+    await rclick(550, 210, 700, true)
+    await sleep(1200)
     await clickText('Patrol', 'button'); await sleep(4000)
   })
 
@@ -226,13 +261,13 @@ try {
     await track(gaia, 1200)
     await waitText('Sow', 'button', 15000).catch(() => {})
     await clickText('Sow', 'button'); await sleep(1500)
-    let target = [760, 330]
-    for (const [x, y] of [[760, 330], [760, 360], [760, 300], [700, 345], [820, 345], [760, 390], [760, 270]]) {   // a point that hovers a bed section
-      await page.mouse.move(x, y); await sleep(700)
-      const hover = await page.evaluate(() => [...document.querySelectorAll('div')].some((d) => d.className.includes('font-mono') && /tomato|wheat|maize|soy|lettuce/.test(d.textContent ?? '')))
-      if (hover) { target = [x, y]; break }
+    let target = [360, 240]
+    for (const [x, y] of [[360, 240], [360, 270], [360, 210], [300, 255], [420, 255], [360, 300], [360, 180]]) {   // a point that hovers a bed section
+      await hover(x, y, 700)
+      const over = await page.evaluate(() => [...document.querySelectorAll('div')].some((d) => d.className.includes('font-mono') && /tomato|wheat|maize|soy|lettuce/.test(d.textContent ?? '')))
+      if (over) { target = [x, y]; break }
     }
-    await page.mouse.click(target[0], target[1]); await sleep(3500)         // the dispatch beacon drops on the section
+    await lclick(target[0], target[1], 3500)                                 // the dispatch beacon drops on the section
     await cam('f', 6000)                         // Gaia sets off along the lanes
   })
 
@@ -242,10 +277,10 @@ try {
     await cam('o', 800)
     await clickText('Zones', 'button'); await sleep(900)
     await clickText('Draw keep-out', 'button'); await sleep(900)
-    for (const [x, y] of [[640, 300], [860, 300], [860, 470], [640, 470]]) { await page.mouse.click(x, y); await sleep(700) }
-    await page.keyboard.press('Enter'); await sleep(3500)
+    for (const [x, y] of [[240, 205], [460, 205], [460, 375], [240, 375]]) await lclick(x, y, 700)
+    await key('Enter', 3500)
     await track(gaia, 600)
-    await page.mouse.click(1000, 380, { button: 'right' }); await sleep(4000)   // the route goes round it
+    await rclick(600, 285, 4000)                                               // the route goes round it
   })
   for (const z of await api('GET', '/zones')) await api('DELETE', `/zones/${z.id}`).catch(() => {})
 
@@ -280,8 +315,9 @@ try {
   if (want('10-world-model')) await record('10-world-model', async () => {
     await view('2', 3500)
     await api('POST', '/world/scenarios', { kind: 'drought', days: 30, intensity: 1.5 })
-    await api('POST', '/world/clock', { day_seconds: 4, paused: false }); await sleep(9000)
-    await drag(640, 600, 640, 300, 1500); await sleep(3000)
+    await api('POST', '/world/clock', { day_seconds: 4, paused: false }); await sleep(7000)
+    await scrollPanel('.scroll', 420, 2500); await sleep(2500)
+    await scrollPanel('.scroll', 0, 2000)
   })
   await api('POST', '/world/clock', { paused: true })
   await midday()
@@ -314,8 +350,8 @@ try {
   // ---------------------------------------------------------------- 12 alerts: incidents, anomalies, audit log, user accounts
   if (want('12-alerts-audit-users')) await record('12-alerts-audit-users', async () => {
     await view('5', 4000)
-    await page.type('input[placeholder="username"]', 'agronomist', { delay: 60 })
-    await page.type('input[placeholder="password (8+)"]', 'field-demo-2026', { delay: 50 })
+    await typeInto('input[placeholder="username"]', 'agronomist')
+    await typeInto('input[placeholder="password (8+)"]', 'field-demo-2026', 50)
     await sleep(500); await clickText('Add', 'button'); await sleep(3500)
   })
   for (const u of await api('GET', '/auth/users').catch(() => [])) if (u.username === 'agronomist') await api('DELETE', `/auth/users/${u.id}`).catch(() => {})
@@ -337,8 +373,9 @@ try {
 
   // ---------------------------------------------------------------- 14 analytics
   if (want('14-analytics')) await record('14-analytics', async () => {
-    await view('6', 4000)
-    await drag(640, 600, 640, 350, 1800); await sleep(2500)
+    await view('6', 3500)
+    await scrollPanel('.scroll', 500, 2500); await sleep(1000)
+    await scrollPanel('.scroll', 0, 2000)
   })
 
   // ---------------------------------------------------------------- 15 the farm wizard, start to finish, on a new field next door
@@ -366,7 +403,9 @@ try {
         await sleep(1500)
         await api('POST', `/farms/${east.id}/plan`, {})                       // the wizard's Optimise layout button
         await page.select('select', east.id); await sleep(6000)              // the planned field in 3D
-        await drag(760, 650, 760, 420, 2500); await sleep(2500)
+        for (let i = 0; i < 6; i++) await key('ArrowUp', 160)
+        await zoom(500, 330, -300, 3); await sleep(2000)
+        await scrollPanel('.scroll', 400, 2500)
         await waitText('Processing tomato', 'span', 180000).catch(() => {}); await sleep(3000)   // the Monte Carlo crop ranking
       }, { speed: 2, maxGif: 16 })
       await api('DELETE', `/farms/${east.id}`).catch(() => {})
