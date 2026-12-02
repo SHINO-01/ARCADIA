@@ -1,0 +1,96 @@
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "arcadia.fullname" . }}-postgres
+  labels: {{- include "arcadia.labels" . | nindent 4 }}
+    app.kubernetes.io/component: postgres
+spec:
+  serviceName: {{ include "arcadia.fullname" . }}-postgres
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: postgres
+  template:
+    metadata:
+      labels: {{- include "arcadia.labels" . | nindent 8 }}
+        app.kubernetes.io/component: postgres
+    spec:
+      containers:
+      - name: postgres
+        image: {{ .Values.postgres.image }}
+        args: ["postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=60", "-c", "timescaledb.telemetry_level=off"]
+        env:
+        - { name: POSTGRES_USER, value: arcadia }
+        - { name: POSTGRES_DB, value: arcadia }
+        - { name: PGDATA, value: /var/lib/postgresql/data/pgdata }
+        - name: POSTGRES_PASSWORD
+          valueFrom: { secretKeyRef: { name: {{ include "arcadia.fullname" . }}-secrets, key: POSTGRES_PASSWORD } }
+        ports: [{ name: pg, containerPort: 5432 }]
+        readinessProbe: { exec: { command: ["pg_isready", "-U", "arcadia", "-d", "arcadia"] }, periodSeconds: 5 }
+        resources: {{- toYaml .Values.resources.postgres | nindent 10 }}
+        volumeMounts: [{ name: data, mountPath: /var/lib/postgresql/data }]
+  volumeClaimTemplates:
+  - metadata: { name: data }
+    spec:
+      accessModes: [ReadWriteOnce]
+      {{- with .Values.postgres.storageClass }}
+      storageClassName: {{ . }}
+      {{- end }}
+      resources: { requests: { storage: {{ .Values.postgres.storage }} } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "arcadia.fullname" . }}-postgres
+  labels: {{- include "arcadia.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: postgres
+  ports: [{ name: pg, port: 5432 }]
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ include "arcadia.fullname" . }}-redis
+  labels: {{- include "arcadia.labels" . | nindent 4 }}
+    app.kubernetes.io/component: redis
+spec:
+  serviceName: {{ include "arcadia.fullname" . }}-redis
+  replicas: 1
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      app.kubernetes.io/component: redis
+  template:
+    metadata:
+      labels: {{- include "arcadia.labels" . | nindent 8 }}
+        app.kubernetes.io/component: redis
+    spec:
+      containers:
+      - name: redis
+        image: {{ .Values.redis.image }}
+        args: ["redis-server", "--save", "60", "1", "--appendonly", "yes", "--maxmemory", "128mb", "--maxmemory-policy", "volatile-lru"]
+        ports: [{ name: redis, containerPort: 6379 }]
+        readinessProbe: { exec: { command: ["redis-cli", "ping"] }, periodSeconds: 5 }
+        resources: {{- toYaml .Values.resources.redis | nindent 10 }}
+        volumeMounts: [{ name: data, mountPath: /data }]
+  volumeClaimTemplates:
+  - metadata: { name: data }
+    spec:
+      accessModes: [ReadWriteOnce]
+      resources: { requests: { storage: {{ .Values.redis.storage }} } }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "arcadia.fullname" . }}-redis
+  labels: {{- include "arcadia.labels" . | nindent 4 }}
+spec:
+  clusterIP: None
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: redis
+  ports: [{ name: redis, port: 6379 }]

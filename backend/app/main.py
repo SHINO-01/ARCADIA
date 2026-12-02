@@ -18,6 +18,26 @@ configure_logging()
 log = logging.getLogger("arcadia")
 
 
+class JsonLog(logging.Formatter):
+    """One JSON object per line (ARCADIA_LOG_JSON=true) for log shippers; plain text otherwise."""
+    def format(self, record: logging.LogRecord) -> str:
+        import json as _json
+        d = {"ts": self.formatTime(record, "%Y-%m-%dT%H:%M:%S"), "level": record.levelname, "logger": record.name, "msg": record.getMessage()}
+        if record.exc_info:
+            d["exc"] = self.formatException(record.exc_info)
+        return _json.dumps(d, separators=(",", ":"))
+
+
+if settings.log_json:
+    for h in logging.getLogger().handlers or [logging.StreamHandler()]:
+        h.setFormatter(JsonLog())
+        if h not in logging.getLogger().handlers:
+            logging.getLogger().addHandler(h)
+    for name in ("uvicorn", "uvicorn.access", "uvicorn.error"):
+        for h in logging.getLogger(name).handlers:
+            h.setFormatter(JsonLog())
+
+
 async def _bootstrap_admin() -> None:
     """The first admin account from ARCADIA_ADMIN_USER / ARCADIA_ADMIN_PASSWORD (once, if no users exist)."""
     from sqlalchemy import select
@@ -60,13 +80,13 @@ app = FastAPI(title=settings.app_name, version="0.1.0", lifespan=lifespan,
               docs_url="/api/docs", openapi_url="/api/openapi.json")
 app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","), allow_methods=["*"], allow_headers=["*"])
 
-from app.api import audit as audit_api, auth as auth_api, zones as zones_api  # noqa: E402
+from app.api import audit as audit_api, auth as auth_api, ops as ops_api, zones as zones_api  # noqa: E402
 from app.services.audit import AuditMiddleware  # noqa: E402
 from app.core.auth import COOKIE, role_allows, verify_session  # noqa: E402
 from starlette.middleware.base import BaseHTTPMiddleware  # noqa: E402
 from starlette.responses import JSONResponse  # noqa: E402
 
-OPEN_PATHS = ("/api/auth/login", "/api/auth/session", "/api/health", "/api/docs", "/api/openapi.json")
+OPEN_PATHS = ("/api/auth/login", "/api/auth/session", "/api/health", "/api/ready", "/api/metrics", "/api/docs", "/api/openapi.json")
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
@@ -85,7 +105,7 @@ class AuthMiddleware(BaseHTTPMiddleware):
 
 app.add_middleware(AuditMiddleware)   # added first = inner: runs after AuthMiddleware has set request.state.user
 app.add_middleware(AuthMiddleware)    # added last = outermost
-for r in (farms.router, world.router, fleet.router, missions.router, incidents.router, chaos.router, telemetry.router, zones_api.router, audit_api.router, auth_api.router):
+for r in (farms.router, world.router, fleet.router, missions.router, incidents.router, chaos.router, telemetry.router, zones_api.router, audit_api.router, auth_api.router, ops_api.router):
     app.include_router(r, prefix="/api")
 
 

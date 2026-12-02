@@ -1,0 +1,29 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "arcadia.fullname" . }}-env
+  labels: {{- include "arcadia.labels" . | nindent 4 }}
+data:
+{{- range $k, $v := .Values.env }}
+  {{ $k }}: {{ $v | quote }}
+{{- end }}
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: {{ include "arcadia.fullname" . }}-secrets
+  labels: {{- include "arcadia.labels" . | nindent 4 }}
+type: Opaque
+stringData:
+{{- range $k, $v := .Values.secrets }}
+  {{ $k }}: {{ $v | quote }}
+{{- end }}
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "arcadia.fullname" . }}-geo-cache
+  labels: {{- include "arcadia.labels" . | nindent 4 }}
+spec:
+  accessModes: [{{ .Values.geoCache.accessMode }}]
+  resources: { requests: { storage: {{ .Values.geoCache.storage }} } }

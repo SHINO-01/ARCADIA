@@ -1,0 +1,6 @@
+apiVersion: v2
+name: arcadia
+description: ARCADIA autonomous-farm digital twin (API, workers, dashboard, TimescaleDB, Redis)
+type: application
+version: 0.1.0
+appVersion: "0.1.0"

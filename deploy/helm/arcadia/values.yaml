@@ -1,0 +1,52 @@
+# Images: build them with `docker compose build` and push to your registry
+#   docker tag arcadia-backend:latest ghcr.io/you/arcadia-backend:0.1.0 && docker push ...
+image:
+  backend: ghcr.io/example/arcadia-backend:0.1.0
+  web: ghcr.io/example/arcadia-web:0.1.0
+  pullPolicy: IfNotPresent
+
+replicas:
+  api: 1          # the API holds the bridge to the simulator / robots: keep one replica
+  worker: 1
+  web: 2
+
+env:                     # ARCADIA_* settings (see .env.example); secrets go under `secrets`
+  ARCADIA_AUTH_REQUIRED: "true"
+  ARCADIA_ADMIN_USER: "Admin"
+  ARCADIA_BRIDGE_MODE: "auto"
+  ARCADIA_ROSBRIDGE_URL: "ws://rosbridge.robots.svc:9090"
+  ARCADIA_CHAOS_ENABLED: "true"
+  ARCADIA_TILE_CACHE: "/cache/geo"
+
+secrets:                 # rendered into a Secret; override with --set or an external secret of the same name
+  ARCADIA_SECRET_KEY: "change-me"
+  ARCADIA_ADMIN_PASSWORD: "@dm1n"
+  POSTGRES_PASSWORD: "arcadia"
+  POLYPIZZA_API_KEY: ""
+
+postgres:
+  image: timescale/timescaledb:latest-pg17
+  storage: 20Gi
+  storageClass: ""
+redis:
+  image: redis:7-alpine
+  storage: 2Gi
+geoCache:
+  storage: 5Gi           # satellite tiles and SoilGrids answers (shared by api and worker; needs ReadWriteMany or one node)
+  accessMode: ReadWriteOnce
+
+ingress:
+  enabled: true
+  className: ""
+  host: arcadia.example.com
+  tls: false
+  tlsSecret: arcadia-tls
+  annotations: {}
+
+resources:
+  api: { requests: { cpu: 250m, memory: 512Mi }, limits: { memory: 1Gi } }
+  worker: { requests: { cpu: 250m, memory: 512Mi }, limits: { memory: 1Gi } }
+  beat: { requests: { cpu: 50m, memory: 128Mi }, limits: { memory: 256Mi } }
+  web: { requests: { cpu: 20m, memory: 32Mi }, limits: { memory: 128Mi } }
+  postgres: { requests: { cpu: 250m, memory: 512Mi }, limits: { memory: 1Gi } }
+  redis: { requests: { cpu: 50m, memory: 64Mi }, limits: { memory: 192Mi } }

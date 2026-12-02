@@ -1,0 +1,55 @@
+{{- $root := . -}}
+{{- range $role := list "api" "worker" "beat" }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "arcadia.fullname" $root }}-{{ $role }}
+  labels: {{- include "arcadia.labels" $root | nindent 4 }}
+    app.kubernetes.io/component: {{ $role }}
+spec:
+  replicas: {{ if eq $role "beat" }}1{{ else }}{{ index $root.Values.replicas $role }}{{ end }}
+  {{- if ne $role "worker" }}
+  strategy: { type: Recreate }
+  {{- end }}
+  selector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ $root.Release.Name }}
+      app.kubernetes.io/component: {{ $role }}
+  template:
+    metadata:
+      labels: {{- include "arcadia.labels" $root | nindent 8 }}
+        app.kubernetes.io/component: {{ $role }}
+    spec:
+      containers:
+      - name: {{ $role }}
+        image: {{ $root.Values.image.backend }}
+        imagePullPolicy: {{ $root.Values.image.pullPolicy }}
+        args: [{{ $role | quote }}]
+        env:
+        - name: POSTGRES_PASSWORD
+          valueFrom: { secretKeyRef: { name: {{ include "arcadia.fullname" $root }}-secrets, key: POSTGRES_PASSWORD } }
+        {{- include "arcadia.backendEnv" $root | nindent 8 }}
+        {{- if eq $role "api" }}
+        ports: [{ name: http, containerPort: 8000 }]
+        readinessProbe: { httpGet: { path: /api/ready, port: http }, periodSeconds: 10, failureThreshold: 3 }
+        livenessProbe: { httpGet: { path: /api/health, port: http }, periodSeconds: 20, failureThreshold: 6, initialDelaySeconds: 20 }
+        {{- end }}
+        resources: {{- toYaml (index $root.Values.resources $role) | nindent 10 }}
+        volumeMounts:
+        - { name: geo-cache, mountPath: /cache }
+      volumes:
+      - name: geo-cache
+        persistentVolumeClaim: { claimName: {{ include "arcadia.fullname" $root }}-geo-cache }
+{{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ include "arcadia.fullname" . }}-api
+  labels: {{- include "arcadia.labels" . | nindent 4 }}
+spec:
+  selector:
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: api
+  ports: [{ name: http, port: 8000, targetPort: http }]

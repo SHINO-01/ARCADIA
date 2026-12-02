@@ -1,0 +1,9 @@
+ARCADIA is deploying.
+
+  dashboard : http{{ if .Values.ingress.tls }}s{{ end }}://{{ .Values.ingress.host }}/   (sign in: {{ .Values.env.ARCADIA_ADMIN_USER }} / the ARCADIA_ADMIN_PASSWORD secret)
+  API docs  : /api/docs      metrics: /api/metrics      readiness: /api/ready
+
+Seed a demo farm once the api pod is ready:
+  kubectl exec deploy/{{ include "arcadia.fullname" . }}-api -- sh -c 'ARCADIA_API=http://localhost:8000/api ARCADIA_USER={{ .Values.env.ARCADIA_ADMIN_USER }} ARCADIA_PASSWORD="$ARCADIA_ADMIN_PASSWORD" python - ' < scripts/seed_demo.py
+
+Robots: point ARCADIA_ROSBRIDGE_URL at the rosbridge of your fleet (docs/INTEGRATION.md); without one the headless twin runs.

@@ -178,6 +178,23 @@ cd frontend && npm run dev        # Vite :5173 proxies /api and /ws to :8000
    (`POLYPIZZA_API_KEY` in `.env`) into `frontend/public/models/` with the credits file; where a model
    is missing a plain stand-in is drawn and the browser console says which slot to fetch.
 
+## Operating it
+
+* **Health and readiness.** `GET /api/health` (liveness: the process answers) and `GET /api/ready`
+  (readiness: PostgreSQL and Redis answer; 503 otherwise). Both are open, no sign-in.
+* **Metrics.** `GET /api/metrics` in Prometheus format: bridge link and mode, telemetry / event /
+  command counters, telemetry age, robots by status, e-stop, missions by status, open incidents.
+* **Logs.** `docker compose logs -f api worker`; set `ARCADIA_LOG_JSON=true` for one JSON object per
+  line. Every operator action is also in the audit log (`GET /api/audit`, Alerts view).
+* **Backup and restore.** `scripts/backup.sh` writes `backups/arcadia-<stamp>.tar.gz` (pg_dump of
+  TimescaleDB + the Redis snapshot); `scripts/backup.sh restore <archive>` stops the app, restores
+  both and starts it again. The satellite tile cache is not backed up (it is re-fetched).
+* **Kubernetes.** `deploy/helm/arcadia` is a Helm chart: api / worker / beat / web Deployments,
+  TimescaleDB and Redis StatefulSets, an Ingress routing `/api` and `/ws` to the API and `/` to the
+  dashboard, readiness and liveness probes on the endpoints above. Build and push the two images
+  (`docker compose build`, then tag `arcadia-backend` and `arcadia-web`), set `image.*`,
+  `ingress.host` and the secrets in `values.yaml`, `helm install arcadia deploy/helm/arcadia`.
+
 ## Stopping and clean-up
 
 | To | Run |

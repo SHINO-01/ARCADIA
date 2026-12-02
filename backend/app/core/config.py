@@ -13,6 +13,7 @@ class Settings(BaseSettings):
     app_name: str = "ARCADIA Orchestrator"
     env: Literal["dev", "prod", "test"] = "dev"
     log_level: str = "INFO"
+    log_json: bool = False             # one JSON object per log line, for log shippers
 
     # Persistence
     database_url: str = "postgresql+asyncpg://arcadia:arcadia@localhost:55432/arcadia"
