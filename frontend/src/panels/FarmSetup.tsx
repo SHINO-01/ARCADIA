@@ -1,7 +1,7 @@
 /** Farm setup wizard: boundary -> site analysis -> adaptive layout -> crop -> go live. */
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { clsx } from 'clsx'
-import { AlertTriangle, Check, ChevronDown, CloudSun, Eye, Layers, Loader2, MapPinned, Pencil, Play, RefreshCw, ScanSearch, ShieldCheck, Sprout, Trash2, Wand2, X } from 'lucide-react'
+import { AlertTriangle, Check, ChevronDown, CloudSun, Download, Eye, FileUp, Layers, Loader2, MapPinned, Pencil, Play, RefreshCw, ScanSearch, ShieldCheck, Sprout, Trash2, Wand2, X } from 'lucide-react'
 import { length as tLength, lineString as tLineString } from '@turf/turf'
 import { api } from '../lib/api'
 import { fmt } from '../lib/format'
@@ -14,7 +14,7 @@ import { Chip, Segmented, Toggle } from '../components/ui'
 type Drawn = { feature: GeoJSON.Feature<GeoJSON.Polygon>; areaM2: number } | null
 const DEFAULT_PARAMS: PlanParams = { bed_width: 6, lane_width: 2.4, headland_width: 10, section_length: 40, alley_spacing: 0, orientation: 'auto', shuffle_crops: false, k_docks: null }
 
-export function FarmSetup({ drawn, onStartDraw, onClearDraw }: { drawn: Drawn; onStartDraw: () => void; onClearDraw: () => void }) {
+export function FarmSetup({ drawn, onStartDraw, onClearDraw, onImported }: { drawn: Drawn; onStartDraw: () => void; onClearDraw: () => void; onImported: (feature: GeoJSON.Feature<GeoJSON.Polygon>, areaM2: number) => void }) {
   const { farms, farm, setFarms, setFarm, setMode, setView, notify, overlays, setOverlays } = useUI()
   const [name, setName] = useState('North Field')
   const [busy, setBusy] = useState<string | null>(null)
@@ -50,6 +50,17 @@ export function FarmSetup({ drawn, onStartDraw, onClearDraw }: { drawn: Drawn; o
   const step = !farm ? 1 : !analysis?.analysed || analysing ? 2 : !farm.plan ? 3 : !farm.crop_plan ? 4 : farm.status === 'active' ? 6 : 5
   const isOpen = (n: number) => open === n || (open === null && step === n)
 
+  const fileRef = useRef<HTMLInputElement>(null)
+  const importFile = async (file: File | undefined) => {
+    if (!file) return
+    try {
+      const r = await api.importBoundary(file)
+      onImported(r.boundary, r.area_m2)
+      if (!name || name === 'North Field') setName(r.name)
+      notify(`${file.name}: ${fmt.ha(r.area_m2)}${r.polygons_in_file > 1 ? ` (${r.polygons_in_file} polygons in the file, merged / largest kept)` : ''}`, 'ok')
+    } catch (e) { notify((e as Error).message, 'err') }
+    if (fileRef.current) fileRef.current.value = ''
+  }
   const create = () => drawn && run('create', async () => {
     const f = await api.createFarm({ name, boundary: drawn.feature })
     onClearDraw()
@@ -85,14 +96,19 @@ export function FarmSetup({ drawn, onStartDraw, onClearDraw }: { drawn: Drawn; o
               <button className="btn" disabled={!drawn} onClick={onClearDraw} aria-label="Clear boundary"><Trash2 size={13} /></button>
             </div>
             <p className="text-[11px] text-fg-3">Click to place corners · click the first corner, double-click or <span className="kbd">Enter</span> to close · <span className="kbd">⌫</span> undo</p>
+            <input ref={fileRef} type="file" accept=".geojson,.json,.kml,.kmz,.zip" className="hidden" onChange={(e) => importFile(e.target.files?.[0])} />
+            <button className="btn w-full" onClick={() => fileRef.current?.click()} title="GeoJSON, KML / KMZ or a zipped Shapefile in WGS84"><FileUp size={13} />Import a boundary file</button>
             {drawn && <>
               <Chip tone="ok">{fmt.ha(drawn.areaM2)} · {fmt.m(tLength(tLineString(drawn.feature.geometry.coordinates[0]), { units: 'meters' }))} perimeter</Chip>
               <label className="block"><span className="label">Farm name</span><input className="field mt-1" value={name} onChange={(e) => setName(e.target.value)} /></label>
               <button className="btn btn-primary w-full" disabled={!!busy} onClick={create}>{busy === 'create' ? <Loader2 size={13} className="animate-spin" /> : <Wand2 size={13} />}Create farm and analyse the site</button>
             </>}
           </div>) : (
-            <div className="flex items-center justify-between text-xs"><span className="text-fg-2">{fmt.ha(farm.area_m2)} · {farm.centroid_lat.toFixed(4)}, {farm.centroid_lng.toFixed(4)}</span>
-              <button className="btn btn-danger px-2 py-1" onClick={remove} aria-label="Delete farm"><Trash2 size={12} /></button></div>
+            <div className="flex items-center justify-between gap-2 text-xs"><span className="text-fg-2">{fmt.ha(farm.area_m2)} · {farm.centroid_lat.toFixed(4)}, {farm.centroid_lng.toFixed(4)}</span>
+              <span className="flex items-center gap-1">
+                <a className="btn px-2 py-1" href={api.exportGeojsonUrl(farm.id)} download title="Boundary, beds with their state, tracks, yard and zones as GeoJSON"><Download size={12} />GeoJSON</a>
+                <a className="btn px-2 py-1" href={api.recordsCsvUrl(farm.id)} download title="As-applied record: every work pass and harvest, CSV"><Download size={12} />CSV</a>
+                <button className="btn btn-danger px-2 py-1" onClick={remove} aria-label="Delete farm"><Trash2 size={12} /></button></span></div>
           )}
         </Step>
 

@@ -29,6 +29,15 @@ export const api = {
   resetAll: () => req<void>('/farms', { method: 'DELETE' }),
   activate: (id: string) => post<Farm>(`/farms/${id}/activate`),
   validate: (id: string) => req<Validation>(`/farms/${id}/validate`),
+  // field data in and out
+  importBoundary: async (file: File) => {
+    const body = new FormData(); body.append('file', file)
+    const res = await fetch(`${BASE}/farms/import`, { method: 'POST', body })
+    if (!res.ok) { let d = res.statusText; try { d = (await res.json()).detail ?? d } catch { /* ignore */ } throw new Error(typeof d === 'string' ? d : 'import failed') }
+    return res.json() as Promise<{ boundary: GeoJSON.Feature<GeoJSON.Polygon>; area_m2: number; name: string; polygons_in_file: number }>
+  },
+  exportGeojsonUrl: (id: string) => `${BASE}/farms/${id}/export.geojson`,
+  recordsCsvUrl: (id: string) => `${BASE}/farms/${id}/records.csv`,
   // safety
   zones: () => req<Zone[]>('/zones'),
   createZone: (body: { kind: 'keepout' | 'slow'; name?: string; polygon: number[][]; speed_mps?: number }) => post<Zone>('/zones', body),

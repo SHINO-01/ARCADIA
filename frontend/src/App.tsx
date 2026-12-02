@@ -81,7 +81,8 @@ export default function App() {
         <StatusBar fps={fps} />
         <SandboxBar />
         <main ref={mainRef} className="relative min-h-0 flex-1 bg-bg">
-          {view === 'plan' && <PlanView drawn={drawn} onStartDraw={() => mapRef.current?.startDraw()} onClearDraw={() => { mapRef.current?.clearDraw(); setDrawn(null) }} />}
+          {view === 'plan' && <PlanView drawn={drawn} onStartDraw={() => mapRef.current?.startDraw()} onClearDraw={() => { mapRef.current?.clearDraw(); setDrawn(null) }}
+            onImported={(feature, areaM2) => { setDrawn({ feature, areaM2 }); mapRef.current?.showBoundary(feature) }} />}
           {view === 'world' && <WorldView />}
           {view === 'ops' && <OpsView />}
           {view === 'twin' && <TwinView />}

@@ -27,13 +27,13 @@ export function MapSlot() {
   return <div ref={setMapSlot} className="min-h-0 rounded-lg border border-line bg-panel" />
 }
 
-export function PlanView({ drawn, onStartDraw, onClearDraw }: { drawn: { feature: GeoJSON.Feature<GeoJSON.Polygon>; areaM2: number } | null; onStartDraw: () => void; onClearDraw: () => void }) {
+export function PlanView({ drawn, onStartDraw, onClearDraw, onImported }: { drawn: { feature: GeoJSON.Feature<GeoJSON.Polygon>; areaM2: number } | null; onStartDraw: () => void; onClearDraw: () => void; onImported: (feature: GeoJSON.Feature<GeoJSON.Polygon>, areaM2: number) => void }) {
   const farm = useUI((s) => s.farm)
   // the satellite map is for drawing the boundary and checking the site; once a layout exists the farm is shown in 3D
   const showMap = !farm?.plan
   return (
     <div className="grid h-full gap-3 p-3" style={{ gridTemplateColumns: '380px 1fr' }}>
-      <FarmSetup drawn={drawn} onStartDraw={onStartDraw} onClearDraw={onClearDraw} />
+      <FarmSetup drawn={drawn} onStartDraw={onStartDraw} onClearDraw={onClearDraw} onImported={onImported} />
       {showMap ? <MapSlot /> : <div className="min-h-0"><Twin3D /></div>}
     </div>
   )

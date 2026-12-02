@@ -1,7 +1,13 @@
 """Layer 1 - The Ground: farms (boundary), controlled-traffic layout planning, world config, activation."""
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException
+import json
+import re
+import zipfile
+from datetime import datetime, timezone
+from xml.etree import ElementTree as ET
+
+from fastapi import APIRouter, Depends, File, HTTPException, Response, UploadFile
 from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -9,9 +15,9 @@ from app.api.deps import get_farm_or_404
 from app.bridge.manager import bridge
 from app.core.db import get_session
 from app.core.redis import get_redis
-from app.models import Farm, FieldSection, Incident, Infrastructure, Mission, Robot
+from app.models import Farm, FieldSection, Incident, Infrastructure, Mission, Robot, YieldRecord, Zone
 from app.schemas import CropPlanRequest, FarmCreate, FarmOut, InfrastructureOut, PlanRequest
-from app.services import fleet
+from app.services import fieldio, fleet
 from app.services.field import MAX_FIELD_AREA_M2, field_from_geojson, field_of_farm
 from app.services.geo import Origin
 from app.services.layout import LayoutParams
@@ -42,6 +48,59 @@ async def create_farm(body: FarmCreate, s: AsyncSession = Depends(get_session)):
     await s.commit()
     await s.refresh(farm)
     return farm
+
+
+@router.post("/import")
+async def import_boundary(file: UploadFile = File(...)):
+    """A field boundary from a GeoJSON, KML/KMZ or zipped Shapefile (WGS84). Returns the Feature to
+    create the farm with (the wizard shows it on the map first) and its area."""
+    data = await file.read()
+    try:
+        feature = fieldio.boundary_from_upload(file.filename or "", data)
+        fld = field_from_geojson(feature)
+    except (fieldio.ImportError_, ValueError, zipfile.BadZipFile, ET.ParseError, KeyError) as e:
+        raise HTTPException(422, f"could not read a field boundary: {e}") from e
+    if fld.area_m2 > MAX_FIELD_AREA_M2:
+        raise HTTPException(422, f"{fld.area_m2 / 10_000:.0f} ha is too large for the local sim (max {MAX_FIELD_AREA_M2 / 10_000:.0f} ha)")
+    stem = re.sub(r"[_\-]+", " ", (file.filename or "field").rsplit("/", 1)[-1].rsplit(".", 1)[0]).strip().title()
+    return {"boundary": feature, "area_m2": round(fld.area_m2, 1), "centroid": {"lat": fld.origin.lat, "lng": fld.origin.lng},
+            "name": stem[:120] or "Imported field", "polygons_in_file": feature["properties"].get("polygons_in_file", 1)}
+
+
+@router.get("/{farm_id}/export.geojson")
+async def export_geojson(farm_id: str, s: AsyncSession = Depends(get_session)):
+    """The farm for GIS / FMIS tools: boundary, bed sections with their live state, tracks, yard pads,
+    hazards and zones, WGS84."""
+    farm = await get_farm_or_404(s, farm_id)
+    layout = await get_layout(farm_id, s)
+    zones = (await s.execute(select(Zone).where(Zone.farm_id == farm_id))).scalars().all()
+    body = fieldio.farm_geojson({"id": farm.id, "name": farm.name, "boundary": farm.boundary, "area_m2": farm.area_m2, "status": farm.status,
+                                 "crop": (farm.crop_plan or {}).get("crop") if farm.crop_plan else None,
+                                 "exported_at": datetime.now(timezone.utc).isoformat()},
+                                layout, [{"polygon": z.polygon, "kind": z.kind, "name": z.name, "speed_mps": z.speed_mps} for z in zones])
+    slug = re.sub(r"[^a-z0-9]+", "-", farm.name.lower()).strip("-") or "farm"
+    return Response(content=json.dumps(body, separators=(",", ":")), media_type="application/geo+json",
+                    headers={"Content-Disposition": f'attachment; filename="{slug}.geojson"'})
+
+
+@router.get("/{farm_id}/records.csv")
+async def export_records(farm_id: str, s: AsyncSession = Depends(get_session)):
+    """As-applied record: every finished work pass (seed, fertilise, weed, spray, harvest, survey) and
+    every harvest weight, oldest first."""
+    farm = await get_farm_or_404(s, farm_id)
+    work = ("survey", "seed", "fertilise", "weed", "spray", "harvest")
+    ms = (await s.execute(select(Mission).where(Mission.farm_id == farm_id, Mission.kind.in_(work), Mission.status.in_(("completed", "failed")))
+                          .order_by(Mission.completed_at))).scalars().all()
+    rows = [{"time": (m.completed_at or m.created_at).isoformat(), "kind": m.kind, "section": m.target_section or "",
+             "crop": (m.payload or {}).get("crop", ""), "robot": m.robot_id or "", "operator": m.source, "status": m.status,
+             "kg": "", "mission_id": m.id, "note": m.note or ""} for m in ms]
+    ys = (await s.execute(select(YieldRecord).where(YieldRecord.farm_id == farm_id, YieldRecord.mode == "realtime").order_by(YieldRecord.harvested_at))).scalars().all()
+    rows += [{"time": y.harvested_at.isoformat(), "kind": "yield", "section": y.section_id or "", "crop": y.crop_type, "robot": y.robot_id or "",
+              "operator": "", "status": "recorded", "kg": round(y.kg, 1), "mission_id": "", "note": ""} for y in ys]
+    rows.sort(key=lambda r: r["time"])
+    slug = re.sub(r"[^a-z0-9]+", "-", farm.name.lower()).strip("-") or "farm"
+    return Response(content=fieldio.records_csv(rows), media_type="text/csv",
+                    headers={"Content-Disposition": f'attachment; filename="{slug}-records.csv"'})
 
 
 @router.get("/{farm_id}", response_model=FarmOut)

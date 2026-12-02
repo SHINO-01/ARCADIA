@@ -31,7 +31,7 @@ const SATELLITE_STYLE: StyleSpecification = {
 }
 import { STAGE_COLORS, worldApi } from '../lib/world'
 
-export interface FarmMapHandle { startDraw: () => void; clearDraw: () => void; fitFarm: () => void; flyTo: (lng: number, lat: number, zoom?: number) => void }
+export interface FarmMapHandle { startDraw: () => void; clearDraw: () => void; showBoundary: (feature: GeoJSON.Feature<GeoJSON.Polygon>) => void; fitFarm: () => void; flyTo: (lng: number, lat: number, zoom?: number) => void }
 export interface FarmMapProps { visible: boolean; onDrawn: (feature: GeoJSON.Feature<GeoJSON.Polygon>, areaM2: number) => void; onFps?: (fps: number) => void }
 
 export const FarmMap = forwardRef<FarmMapHandle, FarmMapProps>(function FarmMap({ visible, onDrawn, onFps }, ref) {
@@ -73,6 +73,11 @@ export const FarmMap = forwardRef<FarmMapHandle, FarmMapProps>(function FarmMap(
   useImperativeHandle(ref, () => ({
     startDraw: () => { boundary.current = { active: true, pts: [], done: false }; renderBoundary() },
     clearDraw: () => resetBoundary(),
+    showBoundary: (feature) => {   // an imported boundary: shown like a finished drawing, map flown to it
+      const ring = feature.geometry.coordinates[0].slice(0, -1) as [number, number][]
+      boundary.current = { active: false, pts: ring, done: true }; renderBoundary()
+      const b = tBbox(feature); mapRef.current?.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 60, duration: 900, maxZoom: 17 })
+    },
     fitFarm: () => { const m = mapRef.current; if (m && farm) { const b = tBbox(farm.boundary as GeoJSON.Feature); m.fitBounds([[b[0], b[1]], [b[2], b[3]]], { padding: 60, duration: 700, maxZoom: 17.5 }) } },
     flyTo: (lng, lat, zoom = 15.5) => mapRef.current?.flyTo({ center: [lng, lat], zoom, duration: 1600, essential: true }),
   }), [farm])

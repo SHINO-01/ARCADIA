@@ -166,7 +166,13 @@ cd frontend && npm run dev        # Vite :5173 proxies /api and /ws to :8000
    *viewer* (read only), *operator* (every farm and fleet action), *admin* (also accounts). The audit
    log names the signed-in user. Scripts sign in with `ARCADIA_USER` / `ARCADIA_PASSWORD`
    (`scripts/seed_demo.py` does).
-7. **3D models.** The farm is drawn with Poly Pizza models (crops, weeds, trees, buildings, yard,
+7. **Field data in and out.** Step 1 of the wizard also takes a boundary file: GeoJSON, KML / KMZ or a
+   zipped Shapefile in WGS84 (`POST /api/farms/import`). Every farm exports as GeoJSON (boundary, bed
+   sections with their live state, tracks, yard, zones: `GET /api/farms/{id}/export.geojson`) and as an
+   as-applied CSV (every work pass and harvest: `GET /api/farms/{id}/records.csv`), from the buttons next
+   to the farm's name. ISOXML / ADAPT are not generated: the GeoJSON carries the geometry and section ids
+   a converter needs.
+8. **3D models.** The farm is drawn with Poly Pizza models (crops, weeds, trees, buildings, yard,
    robots). `node frontend/scripts/fetch_models.mjs` downloads them with a free Poly Pizza API key
    (`POLYPIZZA_API_KEY` in `.env`) into `frontend/public/models/` with the credits file; where a model
    is missing a plain stand-in is drawn and the browser console says which slot to fetch.
