@@ -18,9 +18,9 @@ export interface FarmScene {
 }
 
 const BED_H = 0.12                 // the soil slab
-const PLANT_SPACING = 8            // one plant clump every 8 m along the bed
+const PLANT_SPACING = 6            // one plant clump every 6 m along the bed
 const MAX_PLANTS = 3000            // instances across the farm (iGPU budget)
-const PLANT_TRI_BUDGET = 600_000   // triangles for all crop instances together
+const PLANT_TRI_BUDGET = 900_000   // triangles for all crop instances together
 const CROP_SLOT: Record<string, string> = { maize: 'crop_maize', wheat: 'crop_wheat', soybean: 'crop_soybean', soy: 'crop_soybean', tomato: 'crop_tomato', lettuce: 'crop_lettuce' }
 const SOIL = new THREE.Color(0.46, 0.34, 0.2)
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _c = new THREE.Color()
@@ -85,7 +85,7 @@ export function buildFarm(world: WorldConfig, groundAt: (x: number, y: number) =
     const h = v ? v[0] : 0
     if (h < 0.06) { _s.set(0, 0, 0) } else {
       const sz = h / set.height
-      const wide = Math.min(sec.width * 0.8, Math.max(h * 1.8, 0.8) * set.clump) / set.footprint
+      const wide = Math.min(sec.width * 0.85, Math.max(h * 4, 1.6) * set.clump) / set.footprint   // clumps read as a planted row from the air
       _s.set(wide, wide, sz)
     }
     _q.setFromAxisAngle(Z, sp.yaw)

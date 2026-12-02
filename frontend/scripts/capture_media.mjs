@@ -74,12 +74,12 @@ await api('PUT', '/chaos/config', { ...chaos, enabled: false })
 
 // A farm activated in winter has nothing growing: film in the simulation sandbox, fast-forwarded until
 // the crop stands in the beds (the 3D twin draws the sandbox's fields while it is the active timeline).
-const growing = async () => { const st = (await api('GET', '/world/state')).stages ?? {}; return (st.vegetative ?? 0) + (st.flowering ?? 0) + (st.grain_fill ?? 0) + (st.ripe ?? 0) }
+const growing = async () => Object.values(await api('GET', '/world/field_state')).filter((v) => v[0] > 0.3).length   // sections with a canopy over 30 cm
 await api('POST', '/world/mode', { mode: 'simulation' })
 if (await growing() < 150) {
   console.log('growing the crop in the sandbox (3 s per day)…')
   await api('POST', '/world/clock', { day_seconds: 3 })
-  for (let i = 0; i < 120 && (await growing()) < 150; i++) await sleep(10000)
+  for (let i = 0; i < 200 && (await growing()) < 150; i++) await sleep(10000)   // up to ~33 min: a winter start needs ~200 days
 }
 await api('POST', '/world/clock', { paused: true })
 console.log(`crop stage: ${await growing()} sections growing`)
