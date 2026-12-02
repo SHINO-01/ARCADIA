@@ -59,7 +59,8 @@ demo farm and uses the same demo sign-in.
 
 **Share your own live copy:** make the Codespace port public (`gh codespace ports visibility
 8080:public -c <name>`, or the Ports panel in VS Code) and send the link; the sign-in is on by
-default. On your own machine `setup.sh --demo --tunnel` gives a free public https address instead.
+default. Codespaces re-forwards the port as *private* after the containers restart, so re-run that
+command after a rebuild or a stop/start. On your own machine `setup.sh --demo --tunnel` gives a free public https address instead.
 Change the demo password in **Alerts → Users** before sharing anything real.
 
 **On your own machine** (Docker; Linux, macOS or Windows):
