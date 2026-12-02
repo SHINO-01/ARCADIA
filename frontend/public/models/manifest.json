@@ -1,4 +1,94 @@
 {
+  "crop_maize": {
+    "file": "crop_maize.glb",
+    "size": 1,
+    "yaw": 0,
+    "vertical": false,
+    "title": "Corn",
+    "licence": "CC0 1.0",
+    "tris": 734
+  },
+  "crop_wheat": {
+    "file": "crop_wheat.glb",
+    "size": 0.9,
+    "yaw": 0,
+    "vertical": false,
+    "title": "Wheat",
+    "licence": "CC0 1.0",
+    "tris": 408
+  },
+  "crop_soybean": {
+    "file": "crop_soybean.glb",
+    "size": 0.8,
+    "yaw": 0,
+    "vertical": false,
+    "title": "Small Plant",
+    "licence": "CC0 1.0",
+    "tris": 464
+  },
+  "crop_tomato": {
+    "file": "crop_tomato.glb",
+    "size": 1,
+    "yaw": 0,
+    "vertical": false,
+    "title": "Small Plant",
+    "licence": "CC0 1.0",
+    "tris": 464
+  },
+  "crop_lettuce": {
+    "file": "crop_lettuce.glb",
+    "size": 0.5,
+    "yaw": 0,
+    "vertical": false,
+    "title": "Lettuce",
+    "licence": "CC0 1.0",
+    "tris": 592
+  },
+  "crop_generic": {
+    "file": "crop_generic.glb",
+    "size": 0.8,
+    "yaw": 0,
+    "vertical": false,
+    "title": "Small Plant",
+    "licence": "CC0 1.0",
+    "tris": 464
+  },
+  "weed": {
+    "file": "weed.glb",
+    "size": 0.6,
+    "yaw": 0,
+    "vertical": false,
+    "title": "Tuft of grass",
+    "licence": "CC-BY 3.0",
+    "tris": 280
+  },
+  "tree": {
+    "file": "tree.glb",
+    "size": 7,
+    "yaw": 0,
+    "vertical": true,
+    "title": "Tree",
+    "licence": "CC-BY 3.0",
+    "tris": 420
+  },
+  "barn": {
+    "file": "barn.glb",
+    "size": 1,
+    "yaw": 0,
+    "vertical": false,
+    "title": "Small Barn",
+    "licence": "CC0 1.0",
+    "tris": 1568
+  },
+  "farmhouse": {
+    "file": "farmhouse.glb",
+    "size": 1,
+    "yaw": 0,
+    "vertical": false,
+    "title": "Farm house",
+    "licence": "CC-BY 3.0",
+    "tris": 2047
+  },
   "scout_uav": {
     "file": "scout_uav.glb",
     "size": 0.9,

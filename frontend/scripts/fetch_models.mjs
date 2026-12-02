@@ -14,17 +14,18 @@ if (!key) throw new Error('POLYPIZZA_API_KEY missing')
 // slot -> Poly Pizza model id (or a search query, first CC0/CC-BY result under maxTris), size (longest
 // extent, m; height when vertical), yaw (deg, after Y-up -> Z-up; 0 = model faces +x)
 const WANT = {
-  // crops (instanced along every bed section and scaled to the canopy height), weeds, trees, buildings
-  crop_maize: { query: 'corn', size: 1.0, yaw: 0, maxTris: 400 },
-  crop_wheat: { query: 'wheat', size: 1.0, yaw: 0, maxTris: 400 },
-  crop_soybean: { query: 'soybean', size: 0.8, yaw: 0, maxTris: 400 },
-  crop_tomato: { query: 'tomato plant', size: 1.0, yaw: 0, maxTris: 400 },
-  crop_lettuce: { query: 'lettuce', size: 0.5, yaw: 0, maxTris: 400 },
-  crop_generic: { query: 'plant', size: 0.8, yaw: 0, maxTris: 400 },
-  weed: { query: 'grass', size: 0.6, yaw: 0, maxTris: 300 },
-  tree: { query: 'tree', size: 7.0, yaw: 0, vertical: true, maxTris: 600 },
-  barn: { query: 'barn', size: 1.0, yaw: 0, maxTris: 3000 },
-  farmhouse: { query: 'farm house', size: 1.0, yaw: 0, maxTris: 3000 },
+  // crops (instanced along every bed section and scaled to the canopy height), weeds, trees, buildings.
+  // Poly Pizza has no soybean or tomato *plant*: a leafy seedling stands in for both.
+  crop_maize: { id: 'IhhB7kGaAQ', size: 1.0, yaw: 0 },        // "Corn" plant, CC0
+  crop_wheat: { id: 'lPspzfC8Pu', size: 0.9, yaw: 0 },        // "Wheat" ears, CC0
+  crop_soybean: { id: 'MZdeiQApSb', size: 0.8, yaw: 0 },      // "Small Plant", CC0
+  crop_tomato: { id: 'MZdeiQApSb', size: 1.0, yaw: 0 },       // "Small Plant", CC0
+  crop_lettuce: { id: 'MEmUwHUHNR', size: 0.5, yaw: 0 },      // "Lettuce", CC0
+  crop_generic: { id: 'MZdeiQApSb', size: 0.8, yaw: 0 },
+  weed: { id: '3tyh15Fbmsx', size: 0.6, yaw: 0 },             // "Tuft of grass", CC-BY
+  tree: { id: 'MSuchZNT2G', size: 7.0, yaw: 0, vertical: true },   // "Tree", CC-BY
+  barn: { id: 'aTcDP7UERC', size: 1.0, yaw: 0 },              // "Small Barn", CC0 (stretched to the footprint)
+  farmhouse: { id: 'bHyQe5jzdiQ', size: 1.0, yaw: 0 },        // "Farm house", CC-BY
   scout_uav: { id: 'DNbUoMtG3H', size: 0.9, yaw: -90 },
   seeder_ugv: { id: 'tzOLXetacM', size: 1.6, yaw: -90 },
   cropcare_ugv: { id: 'WRd1piJOfh', size: 1.4, yaw: -90 },

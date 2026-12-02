@@ -20,12 +20,13 @@ export interface FarmScene {
 const BED_H = 0.12                 // the soil slab
 const PLANT_SPACING = 8            // one plant clump every 8 m along the bed
 const MAX_PLANTS = 3000            // instances across the farm (iGPU budget)
+const PLANT_TRI_BUDGET = 600_000   // triangles for all crop instances together
 const CROP_SLOT: Record<string, string> = { maize: 'crop_maize', wheat: 'crop_wheat', soybean: 'crop_soybean', soy: 'crop_soybean', tomato: 'crop_tomato', lettuce: 'crop_lettuce' }
 const SOIL = new THREE.Color(0.46, 0.34, 0.2)
 const _m = new THREE.Matrix4(), _q = new THREE.Quaternion(), _p = new THREE.Vector3(), _s = new THREE.Vector3(), _c = new THREE.Color()
 const Z = new THREE.Vector3(0, 0, 1)
 
-interface PlantSet { slot: string; mesh: THREE.InstancedMesh | null; height: number; footprint: number; spots: { sec: number; x: number; y: number; yaw: number }[] }
+interface PlantSet { slot: string; mesh: THREE.InstancedMesh | null; height: number; footprint: number; clump: number; spots: { sec: number; x: number; y: number; yaw: number }[] }
 
 /** A plain green clump used only when the crop's Poly Pizza model is not installed. */
 function standInPlant(): InstanceGeometry {
@@ -68,7 +69,7 @@ export function buildFarm(world: WorldConfig, groundAt: (x: number, y: number) =
   const thin = Math.max(1, total / MAX_PLANTS)
   world.sections.forEach((sec, i) => {
     const slot = CROP_SLOT[sec.crop] ?? 'crop_generic'
-    const set = plants.get(slot) ?? { slot, mesh: null, height: 1, footprint: 1, spots: [] }
+    const set = plants.get(slot) ?? { slot, mesh: null, height: 1, footprint: 1, clump: 1, spots: [] }
     plants.set(slot, set)
     const k = Math.max(1, Math.round(sec.length / (PLANT_SPACING * thin)))
     const c = Math.cos(sec.angle), s = Math.sin(sec.angle)
@@ -84,7 +85,7 @@ export function buildFarm(world: WorldConfig, groundAt: (x: number, y: number) =
     const h = v ? v[0] : 0
     if (h < 0.06) { _s.set(0, 0, 0) } else {
       const sz = h / set.height
-      const wide = Math.min(sec.width * 0.8, Math.max(h * 1.8, 0.8)) / set.footprint
+      const wide = Math.min(sec.width * 0.8, Math.max(h * 1.8, 0.8) * set.clump) / set.footprint
       _s.set(wide, wide, sz)
     }
     _q.setFromAxisAngle(Z, sp.yaw)
@@ -102,6 +103,13 @@ export function buildFarm(world: WorldConfig, groundAt: (x: number, y: number) =
       if (!loaded) console.warn(`3D twin: no Poly Pizza model for ${set.slot}; run frontend/scripts/fetch_models.mjs (a plain stand-in is used)`)
       const g = loaded ?? standInPlant()
       set.height = g.height; set.footprint = g.footprint
+      // triangle budget: a heavier model gets fewer, larger clumps (keeps the whole farm under ~600k tris)
+      const keep = Math.max(1, Math.floor(PLANT_TRI_BUDGET / Math.max(1, g.tris)))
+      if (set.spots.length > keep) {
+        const stride = set.spots.length / keep
+        set.spots = Array.from({ length: keep }, (_, i) => set.spots[Math.floor(i * stride)])
+        set.clump = Math.min(3, Math.sqrt(stride))   // wider clumps stand in for the thinned ones
+      }
       const mesh = new THREE.InstancedMesh(g.geometry, instancedMaterial(), set.spots.length)
       mesh.name = `plants-${set.slot}`
       mesh.userData.kind = 'bed'                                       // the LiDAR reports the bed section

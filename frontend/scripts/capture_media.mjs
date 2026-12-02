@@ -71,6 +71,19 @@ const wanted = new Set(process.argv.slice(2))
 const want = (n) => wanted.size === 0 || wanted.has(n)
 const chaos = await api('GET', '/chaos/config')
 await api('PUT', '/chaos/config', { ...chaos, enabled: false })
+
+// A farm activated in winter has nothing growing: film in the simulation sandbox, fast-forwarded until
+// the crop stands in the beds (the 3D twin draws the sandbox's fields while it is the active timeline).
+const growing = async () => { const st = (await api('GET', '/world/state')).stages ?? {}; return (st.vegetative ?? 0) + (st.flowering ?? 0) + (st.grain_fill ?? 0) + (st.ripe ?? 0) }
+await api('POST', '/world/mode', { mode: 'simulation' })
+if (await growing() < 150) {
+  console.log('growing the crop in the sandbox (3 s per day)…')
+  await api('POST', '/world/clock', { day_seconds: 3 })
+  for (let i = 0; i < 120 && (await growing()) < 150; i++) await sleep(10000)
+}
+await api('POST', '/world/clock', { paused: true })
+console.log(`crop stage: ${await growing()} sections growing`)
+await page.reload({ waitUntil: 'networkidle2' }); await sleep(2500)
 const fleet = await api('GET', '/fleet')
 const gaia = fleet.find((r) => r.type === 'seeder_ugv')?.id ?? 'ugv-1'
 const helios = fleet.find((r) => r.type === 'scout_uav')?.id ?? 'uav-1'
@@ -110,13 +123,11 @@ try {
   })
   if (want('06-world-model')) await record('06-world-model', async () => {
     await view('2', 3500)
-    await api('POST', '/world/mode', { mode: 'simulation' }); await sleep(1500)
     await api('POST', '/world/scenarios', { kind: 'drought', days: 30, intensity: 1.5 })
-    await api('POST', '/world/clock', { day_seconds: 4 }); await sleep(10000)
+    await api('POST', '/world/clock', { day_seconds: 4, paused: false }); await sleep(10000)
     await drag(640, 600, 640, 300, 1500); await sleep(3000)
   })
-  await api('POST', '/world/simulation/reset').catch(() => {})
-  await api('POST', '/world/mode', { mode: 'realtime' })
+  await api('POST', '/world/clock', { paused: true })
   if (want('07-chaos-recovery')) {
     // send Gaia out into the field first, so the tow has somewhere to go
     const w = await api('GET', '/world/active')
