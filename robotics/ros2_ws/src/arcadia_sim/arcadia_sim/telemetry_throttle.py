@@ -14,8 +14,13 @@ import rclpy
 from nav_msgs.msg import Odometry
 from rclpy.node import Node
 from rclpy.qos import QoSProfile, ReliabilityPolicy
+from sensor_msgs.msg import PointCloud2
+from sensor_msgs_py import point_cloud2
 
-from arcadia_msgs.msg import Battery, Event, State, Telemetry
+from arcadia_msgs.msg import Battery, Event, Scan, State, Telemetry
+
+SCAN_MAX_POINTS = 600      # what one dashboard frame can afford over the uplink
+SCAN_PERIOD_S = 0.5        # at most 2 scans/s per robot
 
 
 class TelemetryThrottle(Node):
@@ -35,8 +40,11 @@ class TelemetryThrottle(Node):
             self.create_subscription(Odometry, f"{ns}/odom", lambda m, r=r: self.on_odom(r, m), qos)
             self.create_subscription(Battery, f"{ns}/battery", lambda m, r=r: self.on_batt(r, m), 10)
             self.create_subscription(State, f"{ns}/state", lambda m, r=r: self.on_state(r, m), 10)
+            self.create_subscription(PointCloud2, f"{ns}/points", lambda m, r=r: self.on_points(r, m), qos)
         self.create_subscription(Event, "/arcadia/event", self.on_event, 50)
         self.pub = self.create_publisher(Telemetry, "/arcadia/telemetry", 20)
+        self.pub_scan = self.create_publisher(Scan, "/arcadia/scan", 5)
+        self.last_scan: dict[str, float] = {}
         self.create_timer(1.0 / self.rate, self.flush)
         self.in_count = 0
         self.out_count = 0
@@ -66,6 +74,29 @@ class TelemetryThrottle(Node):
             self.types[r] = m.type
         self.status[r] = m.status
         self.mission[r] = m.mission_id
+
+    def on_points(self, r: str, m: PointCloud2) -> None:
+        """A real (or Webots) LiDAR cloud in the robot frame, thinned to what the twin can draw."""
+        now = time.time()
+        if now - self.last_scan.get(r, 0.0) < SCAN_PERIOD_S:
+            return
+        self.last_scan[r] = now
+        self.in_count += 1
+        n = m.width * m.height
+        stride = max(1, n // SCAN_MAX_POINTS)
+        xyz: list[float] = []
+        rmax = 0.0
+        for i, p in enumerate(point_cloud2.read_points(m, field_names=("x", "y", "z"), skip_nans=True)):
+            if i % stride:
+                continue
+            x, y, z = float(p[0]), float(p[1]), float(p[2])
+            if not (math.isfinite(x) and math.isfinite(y) and math.isfinite(z)):
+                continue
+            xyz.extend((x, y, z))
+            rmax = max(rmax, math.hypot(x, y))
+        if not xyz:
+            return
+        self.pub_scan.publish(Scan(stamp=m.header.stamp, robot_id=r, xyz=xyz, range_max=float(rmax), source_points=int(n)))
 
     def on_event(self, e: Event) -> None:
         # Fallback: infer status/mission transitions from events when a controller publishes no State

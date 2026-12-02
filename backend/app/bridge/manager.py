@@ -41,6 +41,8 @@ TOPIC_DIAG = "/diagnostics_agg"
 MSG_CMD = "arcadia_msgs/msg/Command"
 MSG_TELEMETRY = "arcadia_msgs/msg/Telemetry"
 MSG_EVENT = "arcadia_msgs/msg/Event"
+TOPIC_SCAN = "/arcadia/scan"
+MSG_SCAN = "arcadia_msgs/msg/Scan"
 MSG_DIAG = "diagnostic_msgs/msg/DiagnosticArray"
 
 
@@ -136,6 +138,7 @@ class BridgeManager:
         await self.ros.advertise(TOPIC_CMD, MSG_CMD)
         await self.ros.subscribe(TOPIC_TELEMETRY, MSG_TELEMETRY, self._ros_telemetry, queue_length=10)
         await self.ros.subscribe(TOPIC_EVENT, MSG_EVENT, self._ros_event, queue_length=50)
+        await self.ros.subscribe(TOPIC_SCAN, MSG_SCAN, self._ros_scan, throttle_ms=400, queue_length=1)
         await self.ros.subscribe(TOPIC_DIAG, MSG_DIAG, self._ros_diag, throttle_ms=500)
         if self.world:
             await asyncio.sleep(0.5)
@@ -250,6 +253,14 @@ class BridgeManager:
                 "payload_json": json.dumps(cmd.payload, separators=(",", ":"))}
 
     # ------------------------------------------------------------------ ROS ingress
+    async def _ros_scan(self, msg: dict) -> None:
+        """A thinned LiDAR scan (robot frame) straight to the dashboards; never persisted."""
+        xyz = msg.get("xyz") or []
+        if not msg.get("robot_id") or len(xyz) < 3:
+            return
+        await fleet.publish_dashboard({"t": "scan", "robot_id": msg["robot_id"], "xyz": [round(float(v), 2) for v in xyz[:1800]],
+                                       "range": float(msg.get("range_max") or 0.0), "n": int(msg.get("source_points") or 0)})
+
     async def _ros_telemetry(self, msg: dict) -> None:
         try:
             frame = TelemetryFrame(

@@ -28,6 +28,7 @@ dashboard cannot tell them apart.
 | `<ns>/fix` | `sensor_msgs/NavSatFix` | instead of, or as well as, `odom`: the bridge converts WGS84 to ENU with the farm origin it receives in `world_load` (or `origin_lat`/`origin_lon` parameters) and republishes `odom`. RTK is advisable for bed-level work (beds are 1.5–6 m wide). |
 | `<ns>/battery_state` | `sensor_msgs/BatteryState` | `percentage` (0–1 or 0–100), `voltage`, `current`, `power_supply_status` for charging. |
 | `<ns>/reached` | `std_msgs/Bool` | optional. `true` when the stack reports the current goal reached; otherwise the bridge uses distance (`goal_tolerance_m`). |
+| `<ns>/points` | `sensor_msgs/PointCloud2` | optional. The robot's LiDAR in its own frame (x forward, y left, z up). `telemetry_throttle` thins it to ≤ 600 points at ≤ 2 Hz (`/arcadia/scan`) and the dashboard draws the real scan around the robot in place of the simulated one. |
 | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | optional. A status whose name contains the robot id at level `ERROR` becomes an ARCADIA fault (incident, tow if the fleet has an AGV); back to `OK` clears it. |
 
 ## 2. What the robot must consume
@@ -101,7 +102,9 @@ waypoints is above ground in metres. MAVSDK works the same way outside ROS.
 
 Tested: the bridge against synthetic `Odometry`, a `mission` command with two waypoints
 (`plan` and successive `goal_pose` publication, `mission_started` → `mission_complete`,
-the `seeded` event for the section), the fleet `estop` (status `estop`, latched `Bool`).
+the `seeded` event for the section), the fleet `estop` (status `estop`, latched `Bool`), and a
+synthetic `PointCloud2` thinned to `/arcadia/scan`. In Webots the rovers' LiDAR publishes the
+same `PointCloud2`, so the dashboard shows the physics simulator's real scan.
 Not tested: any physical robot. Nothing in this repository has driven hardware; the contract
 above is the whole surface a vendor needs to implement, and `arcadia_sim/robot_controller` is a
 complete reference implementation of the robot side.

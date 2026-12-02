@@ -20,6 +20,8 @@ export interface LiveRobot {
 }
 
 /** Render-free registry (not in React state) */
+/** Real LiDAR scans by robot (robot frame), read by the twin's render loop; not React state. */
+export const liveScans = new Map<string, { t: number; xyz: number[]; range: number; n: number }>()
 export const liveRegistry = new Map<string, LiveRobot>()
 /** Live bed-section state pushed by the backend ('section' messages), keyed by section id. */
 export const sectionOverrides = new Map<string, Record<string, unknown>>()
@@ -150,6 +152,7 @@ export const useLive = create<LiveState>((set, get) => ({
           }
           case 'estop': set({ estop: !!m.engaged }); pushFeed({ kind: m.engaged ? 'estop' : 'estop_release', robot_id: null, severity: m.engaged ? 'ERROR' : 'INFO', payload: { by: m.by } }); break
           case 'zones': set({ zones: (m.zones as Zone[]) ?? [] }); break
+          case 'scan': liveScans.set(m.robot_id, { t: Date.now(), xyz: m.xyz, range: m.range, n: m.n }); break
           case 'audit': set((s) => ({ auditTick: s.auditTick + 1 })); break
           case 'field_state': {
             for (const [id, v] of Object.entries(m.s as Record<string, number[]>)) { fieldVisuals.set(id, v); fieldDirty.add(id) }

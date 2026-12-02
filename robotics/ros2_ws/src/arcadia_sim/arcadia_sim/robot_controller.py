@@ -28,7 +28,8 @@ from geometry_msgs.msg import Quaternion, Twist  # noqa: E402
 from nav_msgs.msg import Odometry  # noqa: E402
 from rclpy.node import Node  # noqa: E402
 from rclpy.qos import QoSProfile, ReliabilityPolicy  # noqa: E402
-from sensor_msgs.msg import Imu  # noqa: E402
+from sensor_msgs.msg import Imu, PointCloud2  # noqa: E402
+from sensor_msgs_py import point_cloud2  # noqa: E402
 
 from arcadia_msgs.msg import Battery, Command, Event, State  # noqa: E402
 from arcadia_sim.behaviour import WORK_SPEED, BatteryModel, Behaviour, TrackGraph, join_tracks, point_in_ring  # noqa: E402
@@ -112,6 +113,8 @@ class ArcadiaRobot(Node):
         ns = f"/arcadia/{name.replace('-', '_')}"  # ROS topic names cannot contain hyphens
         self.pub_odom = self.create_publisher(Odometry, f"{ns}/odom", sensor_qos)
         self.pub_imu = self.create_publisher(Imu, f"{ns}/imu", sensor_qos)
+        self.pub_points = self.create_publisher(PointCloud2, f"{ns}/points", sensor_qos)   # the Webots LiDAR, robot frame
+        self._last_points = 0.0
         self.pub_batt = self.create_publisher(Battery, f"{ns}/battery", 10)
         self.pub_state = self.create_publisher(State, f"{ns}/state", 10)
         self.pub_diag = self.create_publisher(DiagnosticArray, "/diagnostics", 10)
@@ -132,6 +135,25 @@ class ArcadiaRobot(Node):
     def on_cmd_vel(self, msg: Twist) -> None:
         self.manual_twist = msg
         self.manual_until = self.b.sim_time + 0.5
+
+    def _publish_points(self, header) -> None:
+        """The rover's LiDAR cloud (Webots lidar device) as sensor_msgs/PointCloud2 at 2 Hz, the same topic a
+        real robot publishes; telemetry_throttle thins it for the dashboard."""
+        if self.lidar is None or self.b.sim_time - self._last_points < 0.5:
+            return
+        self._last_points = self.b.sim_time
+        try:
+            cloud = self.lidar.getPointCloud()
+        except Exception:  # noqa: BLE001
+            return
+        if not cloud:
+            return
+        stride = max(1, len(cloud) // 1024)
+        pts = [(p.x, p.y, p.z) for p in cloud[::stride] if math.isfinite(p.x) and math.isfinite(p.y) and math.isfinite(p.z)]
+        if not pts:
+            return
+        h = type(header)(); h.stamp = header.stamp; h.frame_id = f"{self.name}/base_link"
+        self.pub_points.publish(point_cloud2.create_cloud_xyz32(h, pts))
 
     def on_command(self, msg: Command) -> None:
         if msg.kind == "world_load":
@@ -494,6 +516,7 @@ class ArcadiaRobot(Node):
                     self.pub_odom.publish(m)
         else:
             self.pub_odom.publish(msg)
+        self._publish_points(msg.header)
         imu = Imu()
         imu.header = msg.header
         imu.orientation = msg.pose.pose.orientation

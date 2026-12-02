@@ -8,7 +8,7 @@ import { Box, Camera, Crosshair, Eye, Palette, Radar, Video } from 'lucide-react
 import { api } from '../lib/api'
 import { CROP_COLORS, ROBOT_COLOR } from '../lib/types'
 import { worldApi, type WorldConfig } from '../lib/world'
-import { fieldDirty, fieldVisuals, liveRegistry, sectionOverrides, useLive } from '../store/live'
+import { fieldDirty, fieldVisuals, liveRegistry, liveScans, sectionOverrides, useLive } from '../store/live'
 import { sectionColor } from '../lib/sectionColor'
 import { useUI, type DrawPurpose } from '../store/ui'
 import { CommandBar } from '../components/CommandBar'
@@ -58,7 +58,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
   const [mode, setMode] = useState<CamMode>('overview')
   const [style, setStyle] = useState<Style>('lowpoly')
   const [lidarOn, setLidarOn] = useState(true)
-  const [scan, setScan] = useState<{ pts: number; objs: Detection[] }>({ pts: 0, objs: [] })
+  const [scan, setScan] = useState<{ pts: number; objs: Detection[]; real: boolean }>({ pts: 0, objs: [], real: false })
   const bevRef = useRef<HTMLCanvasElement>(null)
   const lidarRef = useRef(true)
   const [physics, setPhysics] = useState(false)
@@ -188,6 +188,8 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
     }
 
     let last = performance.now(), frames = 0, lastFps = last, lastSun = 0
+    let lastReal: { t: number } | null = null
+    const realT = (r: { t: number }) => performance.now() - (Date.now() - r.t)   // scan wall time on the frame clock
     const loop = (now: number) => {
       if (cancelled) return
       raf = requestAnimationFrame(loop)
@@ -223,12 +225,21 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       const wantLidar = lidarRef.current && (modeRef.current === 'follow' || modeRef.current === 'pov') && !!trackedRef.current && !!pose
       if (wantLidar) {
         if (e.lidarFor !== trackedRef.current) e.makeLidar(trackedRef.current!)
-        if (e.lidar && pose && e.lidar.step(pose)) {
+        const real = liveScans.get(trackedRef.current!)
+        if (e.lidar && pose && real && now - realT(real) < 3000) {   // a real sensor is reporting: draw its scan, not the simulated one
+          if (real !== lastReal) {
+            lastReal = real
+            e.lidar.showExternal(real.xyz, pose)
+            const bev = bevRef.current
+            if (bev) e.lidar.drawBev(bev.getContext('2d')!, pose, bev.width)
+            setScan({ pts: e.lidar.pointCount, objs: [], real: true })
+          }
+        } else if (e.lidar && pose && e.lidar.step(pose)) {
           const bev = bevRef.current
           if (bev) e.lidar.drawBev(bev.getContext('2d')!, pose, bev.width)
-          setScan({ pts: e.lidar.pointCount, objs: e.lidar.objects.slice(0, 7) })
+          setScan({ pts: e.lidar.pointCount, objs: e.lidar.objects.slice(0, 7), real: false })
         }
-      } else if (e.lidar) { e.dropLidar(); setScan({ pts: 0, objs: [] }) }
+      } else if (e.lidar) { e.dropLidar(); setScan({ pts: 0, objs: [], real: false }) }
       renderer.render(e.scene, e.rig.camera)
       frames++
       if (now - lastFps > 1000) { setStats({ fps: frames, tris: renderer.info.render.triangles }); frames = 0; lastFps = now }
@@ -524,7 +535,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
         <div className="pointer-events-none absolute right-2 top-12 flex flex-col items-end gap-1.5">
           <canvas ref={bevRef} width={190} height={190} className="rounded-md border border-line" />
           <div className="w-[190px] rounded-md border border-line bg-bg/85 px-2 py-1.5 text-[10px]">
-            <div className="mb-1 flex items-center gap-1 text-fg-3"><Radar size={10} />LiDAR · {scan.pts} pts · {scan.objs.length ? `${scan.objs.length}+ objects` : 'no objects'}</div>
+            <div className="mb-1 flex items-center gap-1 text-fg-3"><Radar size={10} />{scan.real ? 'LiDAR · live sensor' : 'LiDAR · simulated'} · {scan.pts} pts{scan.real ? '' : ` · ${scan.objs.length ? `${scan.objs.length}+ objects` : 'no objects'}`}</div>
             {scan.objs.map((o, i) => <div key={i} className="flex justify-between gap-2"><span className="truncate text-fg">{o.label}</span><span className="num shrink-0 text-fg-3">{o.dist.toFixed(1)} m</span></div>)}
           </div>
         </div>)}

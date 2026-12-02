@@ -12,6 +12,8 @@ plain JSON with the same field names.
 | sim → backend | `/diagnostics_agg` | `diagnostic_msgs/DiagnosticArray` | 2 Hz (diagnostic_aggregator roll-up) |
 | backend → sim | `/arcadia/command` | `arcadia_msgs/Command` | on demand |
 | robot → throttle | `/arcadia/<robot>/state` | `arcadia_msgs/State` | 2 Hz (authoritative status/mission/fault) |
+| robot → throttle | `/arcadia/<robot>/points` | `sensor_msgs/PointCloud2` | the robot's LiDAR, robot frame (Webots rovers and real robots alike) |
+| sim → backend | `/arcadia/scan` | `arcadia_msgs/Scan` | ≤ 2 Hz per robot, ≤ 600 points; fanned out to dashboards as `scan`, never stored |
 
 Robot ids use hyphens (`uav-1`); ROS topic namespaces use underscores (`/arcadia/uav_1/...`).
 Positions are local ENU metres relative to the farm centroid (`farm.origin`); the backend adds
@@ -54,6 +56,7 @@ event concerns (empty if none).
 
 One WebSocket multiplexes `telemetry` frames (≤ 5 Hz/robot) and dashboard messages:
 `snapshot`, `fleet`, `fleet_reset`, `bridge`, `section`, `event`, `mission`, `incident`,
-`incident_resolved`, `chaos`, `chaos_config`, `dispatch`, `diagnostics`, `energy`.
+`incident_resolved`, `chaos`, `chaos_config`, `dispatch`, `diagnostics`, `energy`, `estop`, `zones`,
+`audit`, `scan` (a real LiDAR scan in the robot frame, drawn by the 3D twin).
 Telemetry frames are written into a render-free registry and drawn by the Altara canvas at
 60 fps with interpolation between the last two samples; only coarse state touches React.

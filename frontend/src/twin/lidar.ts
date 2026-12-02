@@ -98,6 +98,7 @@ export class Lidar {
   }
 
   private commit() {
+    this.boxes.visible = this.labels.visible = true
     this.count = 0
     for (const h of this.hits) {
       const i = this.count++
@@ -194,6 +195,32 @@ export class Lidar {
     ctx.fillStyle = 'rgba(170,185,175,0.9)'; ctx.font = '10px ui-monospace, monospace'
     ctx.fillText(`${r.toFixed(0)} m`, size / 2 + 4, 11)
     ctx.fillText(`${this.count} pts · ${this.detections.length} obj`, 6, size - 6)
+  }
+
+  /** A real scan from the robot (robot frame xyz triples): drawn in place of the simulated sweep. */
+  showExternal(xyz: number[], pose: { x: number; y: number; z: number; heading: number }) {
+    const n = Math.min(Math.floor(xyz.length / 3), this.total)
+    const ch = Math.cos(pose.heading), sh = Math.sin(pose.heading)
+    this.hits = []
+    let rmax = 1
+    for (let i = 0; i < n; i++) rmax = Math.max(rmax, Math.hypot(xyz[i * 3], xyz[i * 3 + 1]))
+    for (let i = 0; i < n; i++) {
+      const x = xyz[i * 3], y = xyz[i * 3 + 1], z = xyz[i * 3 + 2]
+      const wx = pose.x + x * ch - y * sh, wy = pose.y + x * sh + y * ch, wz = pose.z + z
+      const d = Math.hypot(x, y, z)
+      this.hits.push({ x: wx, y: wy, z: wz, d, kind: 'ground', object: null })
+      this.positions[i * 3] = wx; this.positions[i * 3 + 1] = wy; this.positions[i * 3 + 2] = wz
+      this.col.setHSL(0.55 - 0.45 * Math.min(1, d / rmax), 0.9, 0.5)
+      this.colours[i * 3] = this.col.r; this.colours[i * 3 + 1] = this.col.g; this.colours[i * 3 + 2] = this.col.b
+    }
+    this.count = n
+    const g = this.points.geometry
+    g.attributes.position.needsUpdate = true
+    g.attributes.color.needsUpdate = true
+    g.setDrawRange(0, n)
+    this.detections = []
+    this.boxes.visible = this.labels.visible = false
+    this.cursor = 0; this.sweep = []
   }
 
   get objects(): Detection[] { return this.detections }
