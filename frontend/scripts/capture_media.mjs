@@ -135,12 +135,13 @@ const grab = async (pg, name, fn, { speed = 1, maxGif = 12, fps = 10 } = {}) => 
   const dir = `${tmpdir()}/arcadia-frames-${process.pid}-${name}`
   rmSync(dir, { recursive: true, force: true }); mkdirSync(dir, { recursive: true })
   const frames = []
-  let running = true, failed = null
+  let running = true, failed = null, misses = 0
   const shooter = (async () => {
     const t0 = Date.now()
     while (running) {
       const t = Date.now()
-      try { const buf = await pg.screenshot({ type: 'jpeg', quality: 82 }); const f = `f${String(frames.length).padStart(5, '0')}.jpg`; writeFileSync(`${dir}/${f}`, buf); frames.push({ f, t: t - t0 }) } catch (e) { failed = e; break }
+      try { const buf = await pg.screenshot({ type: 'jpeg', quality: 82 }); const f = `f${String(frames.length).padStart(5, '0')}.jpg`; writeFileSync(`${dir}/${f}`, buf); frames.push({ f, t: t - t0 }); misses = 0 }
+      catch (e) { if (++misses > 20 || pg.isClosed()) { failed = e; break } await sleep(300); continue }   // a reload or a busy frame: keep going
       const wait = 1000 / fps - (Date.now() - t)
       if (wait > 0) await sleep(wait)
     }
@@ -409,8 +410,10 @@ try {
       await page.select('select', east.id); await sleep(2500)
       await record('15b-layout-and-crop', async () => {
         await sleep(1500)
-        await api('POST', `/farms/${east.id}/plan`, {})                       // the wizard's Optimise layout button
-        await page.select('select', east.id); await sleep(6000)              // the planned field in 3D
+        await clickText('Optimise layout', 'button')                          // the wizard's own button (the plan takes a second)
+        const planned = await waitText('Re-optimise layout', 'button', 30000).then(() => true).catch(() => false)
+        if (!planned) { await api('POST', `/farms/${east.id}/plan`, {}); await page.reload({ waitUntil: 'load' }); await sleep(3000); await view('1', 1500); await page.select('select', east.id) }
+        await sleep(6000)                                                     // the planned field in 3D
         for (let i = 0; i < 6; i++) await key('ArrowUp', 160)
         await zoom(500, 330, -300, 3); await sleep(2000)
         await scrollPanel('.scroll', 400, 2500)
