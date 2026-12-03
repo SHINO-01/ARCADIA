@@ -101,6 +101,13 @@ const typeInto = async (selector, text, perChar = 60) => {   // React-compatible
     await sleep(perChar)
   }
 }
+const mapClick = async (x, y, ms = 700) => {   // a click on the satellite map, synthesised on MapLibre's canvas (page coordinates)
+  await page.evaluate((x, y) => {
+    const c = document.querySelector('.maplibregl-canvas'); if (!c) return
+    for (const t of ['mousedown', 'mouseup', 'click']) c.dispatchEvent(new MouseEvent(t, { bubbles: true, cancelable: true, clientX: x, clientY: y, button: 0, buttons: t === 'mousedown' ? 1 : 0 }))
+  }, x, y)
+  await sleep(ms)
+}
 const scrollPanel = async (selector, to, ms = 1500) => { await page.evaluate((sel, to) => { const el = document.querySelector(sel); if (el) el.scrollTo({ top: to, behavior: 'smooth' }) }, selector, to); await sleep(ms) }
 const clickText = async (text, tag = 'button') => {
   const ok = await page.evaluate((text, tag) => {
@@ -386,10 +393,11 @@ try {
       await clickText('Draw field boundary', 'button'); await sleep(1200)
       const map = await page.$('.maplibregl-canvas')
       const b = (await map?.boundingBox()) ?? { x: 400, y: 100, width: 1000, height: 600 }
-      const cx = b.x + b.width * 0.62, cy = b.y + b.height * 0.5, r = Math.min(b.width, b.height) * 0.18
-      for (const [dx, dy] of [[-1, -1], [1, -1], [1.1, 0.9], [-1, 1]]) { await page.mouse.click(cx + dx * r, cy + dy * r); await sleep(700) }
-      await page.keyboard.press('Enter'); await sleep(1500)
-      await page.click('input.field', { clickCount: 3 }); await page.type('input.field', 'East Field', { delay: 60 }); await sleep(600)
+      const cx = b.x + b.width * 0.55, cy = b.y + b.height * 0.5, r = Math.min(b.width, b.height) * 0.32   // a field-sized polygon (several ha)
+      for (const [dx, dy] of [[-1, -1], [1, -1], [1.05, 0.9], [-1, 1]]) await mapClick(cx + dx * r, cy + dy * r)
+      await key('Enter', 1500)
+      await page.waitForSelector('input.field', { timeout: 10000 }).catch(() => console.warn('  (no farm-name input: the boundary was not drawn)'))
+      await typeInto('input.field', 'East Field'); await sleep(600)
       await clickText('Create farm and analyse', 'button'); await sleep(14000)   // site analysis starts: imagery, terrain, climate, soil
     }, { speed: 2 })
     await waitText('Optimise layout', 'button', 420000).catch(() => {})
