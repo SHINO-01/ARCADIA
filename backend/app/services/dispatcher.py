@@ -196,6 +196,14 @@ def _lawnmower(secs: list[FieldSection], start_xy: tuple[float, float]) -> list[
     return out
 
 
+# What each field robot has a tool for. Held to for real machines; the simulated ones share all the work.
+JOBS = {"seeder_ugv": ("seed", "fertilise"), "cropcare_ugv": ("weed", "spray", "fertilise"), "harvester_ugv": ("harvest",)}
+
+
+def can_do(robot_type: str, kind: str, real: bool) -> bool:
+    return not real or robot_type not in JOBS or kind not in ("seed", "fertilise", "weed", "spray", "harvest") or kind in JOBS[robot_type]
+
+
 def plan_for_robot(s: Session, farm: Farm, robot: Robot, state: dict) -> Mission | None:
     """Return a new (unsaved) Mission for an idle robot, or None if nothing to do."""
     battery = float(state.get("battery_pct", robot.battery_pct or 100.0))
@@ -247,11 +255,16 @@ def plan_for_robot(s: Session, farm: Farm, robot: Robot, state: dict) -> Mission
         ops = _json.loads(raw)
         if ops.get("farm_id") != farm.id or not ops.get("workable", True):
             return None
+        real = bool(state.get("real"))
+        if real and ops.get("mode") == "simulation":      # the sandbox's work is not the field's
+            return None
         claims = {k.decode() if isinstance(k, bytes) else k for k in r.hkeys("arcadia:ops:claims")}
         by_id = {c.id: c for c in secs}
         no_go, net = _no_go(farm), track_network(farm)
         here = net.part(rx, ry) if net is not None and no_go is not None else None
         for task in KINDS:
+            if not can_do(robot.type, task, real):
+                continue
             if task == "harvest" and not ops.get("harvest_ok", True):
                 continue
             cand = [by_id[sid] for sid in ops["pending"].get(task, []) if sid in by_id and sid not in claims]

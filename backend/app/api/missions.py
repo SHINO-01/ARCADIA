@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.db import get_session
 from app.models import Mission
 from app.schemas import Command, MissionOut
@@ -50,5 +51,9 @@ async def pause_queue():
 
 @router.post("/queue/resume")
 async def resume_queue():
+    if await fleet.is_estopped():
+        raise HTTPException(409, "the emergency stop is engaged: release it first")
+    if not settings.auto_dispatch:
+        raise HTTPException(409, "automatic work is switched off by ARCADIA_AUTO_DISPATCH in .env")
     await fleet.set_dispatch_paused(False)
     return {"paused": False}

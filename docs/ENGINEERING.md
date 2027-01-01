@@ -523,7 +523,7 @@ place the backend touches a simulator**:
 |---|---|
 | Choose a simulator | `ARCADIA_BRIDGE_MODE=auto` (default): probe rosbridge at start; if reachable use ROS, else start the headless twin and **keep probing**. `ros` or `headless` force one. |
 | Hot-swap to ROS | When rosbridge connects, stop the twin, advertise `/arcadia/command`, subscribe to `/arcadia/telemetry`, `/arcadia/event` and `/diagnostics_agg` (throttled to 2 Hz), send `world_load`. |
-| Fall back | When rosbridge disconnects: start the headless twin from the world's spawn state and **reconcile** (reset the fleet cache, fail in-flight missions, close stale incidents) so nothing claims a robot is mid-mission in a simulator that no longer exists. |
+| Fall back | When rosbridge disconnects: start the headless twin from the world's spawn state and **reconcile** (reset the fleet cache, fail in-flight missions, close stale incidents) so nothing claims a robot is mid-mission in a simulator that no longer exists. Not while a **real** robot is switched on: that one is shown as lost, and the twin starts only after the operator has switched the real robots off (`docs/INTEGRATION.md`, section 5). |
 | Commands out | Subscribe to the Redis channel `arcadia:commands`; publish each command to the active simulator. For ROS that is `arcadia_msgs/Command` on `/arcadia/command` with the payload as a JSON string. |
 | Telemetry in | Convert ENU → lat/lng, publish on Redis `arcadia:telemetry` (every frame), update the fleet cache at most ~2 Hz per robot, batch-insert into the `telemetry` hypertable (every 50 frames or 2 s). |
 | Events in | Hand every event to `services/events.py` (section 8.3). |
@@ -909,7 +909,7 @@ throttle, rosbridge and the world fetcher. The vendor guide is `docs/INTEGRATION
 
 ## 15. Testing
 
-`make backend-test` (27 tests, `backend/tests/`):
+`make backend-test` runs `backend/tests/`, among them:
 
 * `test_agro.py`: FAO-56 worked example for ET0, Saxton-Rawls hydraulics, realistic yields, SPI drought
   detection, forecast quantiles;
@@ -919,6 +919,10 @@ throttle, rosbridge and the world fetcher. The vendor guide is `docs/INTEGRATION
 * `test_twin.py`: the headless twin end to end (survey, seed, weed, ripe and early harvest, goto,
   looped patrol, return-home, breakdown tow planned from a stale AGV position), checking every
   telemetry frame against the bed geometry so no ground robot ever crosses a bed outside harvest.
+* `test_real_robots.py`: the stricter rules for real robots (manual control, emergency stop, lost link, register).
+
+`robotics/tests/` covers the ROS 2 nodes, the real-robot adapter included; it needs a built workspace
+(`python3 -m pytest robotics/tests`).
 
 Frontend: `npx tsc -b` and `npx oxlint src`. The Webots stack is verified by running it (README,
 "Verified end to end").
@@ -941,7 +945,8 @@ Frontend: `npx tsc -b` and `npx oxlint src`. The Webots stack is verified by run
   clock runs 1:1 in real-time mode.
 * **Default sign-in**: a new deployment starts with the published demo account. Change its password
   before exposing the dashboard. rosbridge (:9090) has no authentication and must stay private.
-* **Physical robots** are not integrated; the contract is designed for it (section 8.4).
+* **Physical robots** connect through the adapter (section 13.1, [INTEGRATION.md](INTEGRATION.md)). It has been
+  tested with a stand-in rover program over ROS 2, not yet on hardware.
 
 ---
 
@@ -1086,7 +1091,7 @@ Crops: one per field (optionally a two-crop rotation block): maize, winter wheat
 - Chaos → recovery in the physics sim: `motor_jam` injected into the Seeder UGV → `fault_detected` → interruptive modal → Logistics AGV powers up in storage, drives ~70 m (pure-pursuit + LiDAR), winches the UGV (supervisor drags it), parks it on the dock pad, fault cleared + recharge, incident resolved in 76 s, AGV powers back down.
 
 ## Design notes / limits
-- The bridge runs in **auto** mode: headless twin until rosbridge appears, then ROS 2; if the native stack stops it falls back again. On any controller restart the robot sends `robot_online`, which fails its in-flight missions and closes its incidents so state never drifts; a Celery watchdog also times out silent missions.
+- The bridge runs in **auto** mode: headless twin until rosbridge appears, then ROS 2; if the native stack stops it falls back again (not while a real robot is switched on). On any controller restart the robot sends `robot_online`, which fails its in-flight missions and closes its incidents so state never drifts; a Celery watchdog also times out silent missions.
 - Nav2/MoveIt 2 are intentionally not launched (RAM budget); waypoint tracking is a pure-pursuit follower with LiDAR avoidance, harvester arm kinematics are mocked by dwell time. The UAV is kinematic (no Physics node) and moves itself through its supervisor-enabled controller.
 - Fleet cap: `ARCADIA_MAX_ACTIVE_ROBOTS=2`. The AGV boots powered-down in storage and is woken only for tow recoveries.
 - `scripts/dev_backend.sh` runs the backend natively against the compose Postgres/Redis for fast iteration; the Vite dev server proxies `/api` and `/ws` to it.

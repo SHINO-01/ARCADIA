@@ -19,7 +19,7 @@ from app.services import dispatcher, energy
 from app.services.fleet import (
     sync_estopped,
     sync_active_farm_id, sync_dispatch_paused, sync_get_fleet, sync_publish_dashboard, sync_send_command,
-    sync_update_robot,
+    is_real, sync_update_robot, sync_world_mode, why_not,
 )
 from app.workers.celery_app import celery_app
 
@@ -37,12 +37,12 @@ def _now() -> datetime:
 def auto_dispatch_tick() -> dict:
     """Look at idle robots and the known field state; create and dispatch missions."""
     released = _release_queued_missions()
-    if sync_dispatch_paused():
+    if sync_dispatch_paused():      # by the operator, or for good with ARCADIA_AUTO_DISPATCH=false
         return {"skipped": "paused", "released": released}
     farm_id = sync_active_farm_id()
     if not farm_id:
         return {"skipped": "no active farm"}
-    fleet = sync_get_fleet()
+    fleet, mode = sync_get_fleet(), sync_world_mode()
     created = []
     with sync_session() as s:
         farm = s.get(Farm, farm_id)
@@ -52,6 +52,8 @@ def auto_dispatch_tick() -> dict:
         for robot in robots:
             st = fleet.get(robot.id, {})
             if st.get("status", robot.status) not in ("idle",) or st.get("fault") or st.get("manual_override"):
+                continue
+            if why_not(st, mode):       # a real robot that is not connected, or while the sandbox is open
                 continue
             busy = s.execute(select(Mission.id).where(Mission.robot_id == robot.id,
                                                       Mission.status.in_(("queued", "dispatched", "running")))).first()
@@ -79,11 +81,16 @@ def _release_queued_missions() -> list[str]:
         queued = s.execute(select(Mission).where(Mission.status == "queued", Mission.robot_id.is_not(None))
                            .order_by(Mission.priority, Mission.created_at)).scalars().all()
         for m in queued:
-            if estopped or m.robot_id in taken or (paused and m.source != "recovery"):
-                continue
             st = fleet.get(m.robot_id or "", {})
-            asleep = m.kind == "tow" and st.get("status") == "offline"   # the AGV powers down between tows
-            if not (st.get("status") == "idle" or asleep) or st.get("fault"):
+            if estopped and is_real(st):
+                _refuse(s, m, "the emergency stop is engaged")      # it would set off by itself on the release
+                continue
+            if estopped or m.robot_id in taken or (paused and m.source == "auto"):
+                continue
+            asleep = m.kind == "tow" and st.get("status") == "offline" and not st.get("real")   # the AGV powers down between tows; a real one is switched on by hand
+            # a charger keeps automatic work away from a real robot, not what somebody has ordered or confirmed
+            ready = st.get("status") == "idle" or (is_real(st) and st.get("status") == "charging" and m.source != "auto")
+            if not (ready or asleep) or st.get("fault"):
                 continue
             busy = s.execute(select(Mission.id).where(Mission.robot_id == m.robot_id,
                                                       Mission.status.in_(("dispatched", "running")))).first()
@@ -92,7 +99,7 @@ def _release_queued_missions() -> list[str]:
             if m.kind == "tow" and (why := _refresh_tow(s, m, fleet)):
                 m.status, m.completed_at, m.result = "failed", _now(), {"reason": why}
                 log.error("tow %s dropped: %s", m.id, why)
-                if not asleep:
+                if not asleep and not is_real(st):
                     spare.add(m.robot_id)
                 continue
             if asleep:
@@ -110,8 +117,8 @@ def _release_queued_missions() -> list[str]:
     for rid in spare - taken:
         sync_send_command(Command(kind="set_active", robot_id=rid, payload={"active": False}))
     for rid in wake:
-        sync_send_command(Command(kind="set_active", robot_id=rid, payload={"active": True}))
         sync_update_robot(rid, active=True, status="idle")
+        sync_send_command(Command(kind="set_active", robot_id=rid, payload={"active": True}))
     for mid in out:
         dispatch_mission.apply_async(args=[mid], countdown=1.0 if wake else 0)
     return out
@@ -173,10 +180,20 @@ def _refresh_tow(s, m: Mission, fleet: dict) -> str:
     return why
 
 
+def _refuse(s, m: Mission, why: str) -> None:
+    m.status, m.completed_at, m.result = "failed", _now(), {"reason": why}
+    s.commit()
+    sync_publish_dashboard({"t": "mission", "id": m.id, "status": "failed", "robot_id": m.robot_id, "kind": m.kind, "result": {"reason": why}})
+
+
 @celery_app.task(name="arcadia.dispatch.mission", bind=True, max_retries=3)
 def dispatch_mission(self, mission_id: str) -> dict:
     """Send a queued mission to its robot through the bridge."""
     if sync_estopped():
+        with sync_session() as s:
+            m = s.get(Mission, mission_id)
+            if m is not None and m.status == "queued" and is_real(sync_get_fleet().get(m.robot_id or "", {})):
+                _refuse(s, m, "the emergency stop is engaged")      # it would set off by itself on the release
         return {"skipped": "estop"}
     with sync_session() as s:
         m = s.get(Mission, mission_id)
@@ -188,6 +205,9 @@ def dispatch_mission(self, mission_id: str) -> dict:
             return {"skipped": True}
         if s.execute(select(Mission.id).where(Mission.robot_id == m.robot_id, Mission.status.in_(("dispatched", "running")))).first():
             return {"skipped": "busy"}   # a second order would silently replace the first; the queue hands it over later
+        if why := why_not(sync_get_fleet().get(m.robot_id, {}), sync_world_mode()):     # since it was planned
+            _refuse(s, m, why)
+            return {"refused": why}
         m.status = "dispatched"
         m.dispatched_at = _now()
         m.celery_task_id = self.request.id
@@ -317,7 +337,9 @@ def recovery_protocol(incident_id: str) -> dict:
             sync_publish_dashboard({"t": "incident", "id": incident_id, "state": "recovering", "robot_id": agv.id})
             return {"serviced": agv.id}
         wps, extra, why = [], {}, ""
-        if stranded is None or agv is None or farm is None:
+        if sync_estopped():     # pressed after the tow was confirmed
+            why = "the emergency stop is engaged"
+        elif stranded is None or agv is None or farm is None:
             why = "no logistics AGV in the fleet"
         elif fleet.get(agv.id, {}).get("fault"):
             why = f"{agv.name} has a fault itself: clear that first"

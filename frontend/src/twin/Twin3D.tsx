@@ -488,6 +488,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       // plain 3D twin: a click on the ground sends the tracked robot there
       if (!trackedRef.current) return
       const id = trackedRef.current
+      if (useLive.getState().fleet[id]?.real && !window.confirm(`${id} is a real robot. Send it to this spot?`)) return
       dropBeacon(point, ROBOT_COLOR[fleet[id]?.type ?? ''] ?? '#7ce38b')
       api.route(id, { waypoints: [{ lat, lng }], loop: false, kind: 'goto', note: '3D twin click' })
         .then((m) => notify(`${id} → ${m.waypoints?.length ?? 1} on-track waypoint${(m.waypoints?.length ?? 1) === 1 ? '' : 's'}`, 'ok'))

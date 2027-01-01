@@ -13,7 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.agro.crops import CROPS
 from app.core.db import get_session
-from app.models import Anomaly, Farm, FarmDaily, WeatherDaily
+from app.models import Anomaly, Farm, FarmDaily, Mission, WeatherDaily
 from app.services import fleet
 from app.services.world_engine import ALL_SCENARIOS, world
 
@@ -122,9 +122,16 @@ class ModeBody(BaseModel):
 
 
 @router.post("/mode")
-async def set_mode(body: ModeBody):
+async def set_mode(body: ModeBody, s: AsyncSession = Depends(get_session)):
     """Switch between the real-time twin (default, 1:1 with the wall clock) and the simulation sandbox."""
     _need_world()
+    if body.mode == "simulation":
+        live = await fleet.get_fleet()
+        real = [rid for rid, st in live.items() if fleet.is_real(st)]
+        given = (await s.execute(select(Mission.robot_id).where(Mission.robot_id.in_(real), Mission.status.in_(("queued", "dispatched", "running"))))).scalars().all()
+        busy = sorted({rid for rid in real if not fleet.is_silent(live[rid]) and (live[rid].get("mission_id") or rid in given)})
+        if busy:
+            raise HTTPException(409, f"{', '.join(busy)} is a real robot on a mission: stop it, or let it finish, before opening the sandbox")
     await world.set_mode(body.mode)
     return world.clock()
 

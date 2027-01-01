@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.api.deps import get_farm_or_404
 from app.bridge.manager import bridge
 from app.core.db import get_session
-from app.core.redis import get_redis
+from app.core.redis import KEY_DISPATCH_PAUSED, KEY_ESTOP, KEY_PAUSED_BEFORE_STOP, KEY_REAL, get_redis
 from app.models import Farm, FieldSection, Incident, Infrastructure, Mission, Robot, YieldRecord, Zone
 from app.schemas import CropPlanRequest, FarmCreate, FarmOut, InfrastructureOut, PlanRequest
 from app.services import fieldio, fleet
@@ -112,6 +112,7 @@ async def get_farm(farm_id: str, s: AsyncSession = Depends(get_session)):
 async def delete_farm(farm_id: str, s: AsyncSession = Depends(get_session)):
     farm = await get_farm_or_404(s, farm_id)
     if await fleet.get_active_farm_id() == farm_id:
+        await bridge.stand_down_real("the farm was deleted")
         await fleet.set_active_farm_id(None)
         await fleet.set_fleet([])
         from app.services.world_engine import world as world_engine
@@ -236,7 +237,7 @@ async def crop_options(farm_id: str, refresh: bool = False, s: AsyncSession = De
     from app.agro.forecast import crop_choice
     from app.services.world_engine import build_world
     import asyncio as _asyncio
-    _, _, model, _ = build_world(farm, list(rows))
+    _, _, model, _ = await _asyncio.to_thread(build_world, farm, list(rows))     # seconds on a large field: the heartbeat must go on
     res = await _asyncio.to_thread(crop_choice, model, setup["climate"], _date.today(), 12, farm.seed)
     farm.setup = {**setup, "crop_choice": res}
     await s.commit()
@@ -341,6 +342,7 @@ async def _robots_state(s: AsyncSession, farm: Farm) -> list[dict]:
 @router.delete("", status_code=204)
 async def reset_all(s: AsyncSession = Depends(get_session)):
     """Fresh session: delete every farm (sections, infrastructure, robots cascade) and clear live state."""
+    await bridge.stand_down_real("the workspace was reset")
     await fleet.set_active_farm_id(None)
     await fleet.set_fleet([])
     from app.services.world_engine import world as world_engine
@@ -349,7 +351,9 @@ async def reset_all(s: AsyncSession = Depends(get_session)):
     await s.execute(delete(Farm))
     await s.commit()
     r = get_redis()
-    keys = [k async for k in r.scan_iter("arcadia:*")]
+    # with a real robot around, neither that fact nor an emergency stop or a paused queue may be wiped away
+    keep = {KEY_REAL, KEY_ESTOP, KEY_DISPATCH_PAUSED, KEY_PAUSED_BEFORE_STOP} if await fleet.real_robots() else set()
+    keys = [k async for k in r.scan_iter("arcadia:*") if k not in keep]
     if keys:
         await r.delete(*keys)
     bridge.world = None

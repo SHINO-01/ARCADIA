@@ -28,13 +28,21 @@ reports `reached`; after the last waypoint the mission is complete. Work passes 
 harvest ...) are reported as done when the robot leaves the last waypoint of the pass: real
 implements should publish their own completion on <ns>/reached per pass if they want finer control.
 A tow stops at the unit to fetch and goes on only when <ns>/hitched says it is on the hook.
+
+The adapter stops the robot by itself, and gives the mission up, when ARCADIA has been silent for
+`link_timeout_s` (the backend sends a `heartbeat` every second) or the robot's own position for
+`pose_timeout_s`. Nothing is picked up again afterwards: the robot waits for a new order. The heartbeat
+also carries the state a lost message or a restart of this node would lose: the farm origin, the
+emergency stop, and the robots that are switched off.
 """
 from __future__ import annotations
 
 import json
 import math
 import re
+import signal
 import time
+import uuid
 
 import rclpy
 import rclpy.executors
@@ -43,6 +51,7 @@ from geometry_msgs.msg import Point32, PolygonStamped, PoseStamped, Twist
 from nav_msgs.msg import Odometry, Path
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, ReliabilityPolicy
+from rclpy.signals import SignalHandlerOptions
 from sensor_msgs.msg import BatteryState, NavSatFix
 from std_msgs.msg import Bool, String
 
@@ -51,6 +60,7 @@ from arcadia_sim.behaviour import way_crosses
 
 M_PER_DEG_LAT = 111_320.0
 DEFAULT_TYPE = {"uav": "scout_uav", "ugv": "seeder_ugv", "agv": "logistics_agv"}
+TYPE_OF = {"ugv-2": "cropcare_ugv", "ugv-3": "harvester_ugv"}      # the fleet's other two field robots
 
 
 def yaw_of(q) -> float:
@@ -71,8 +81,11 @@ class StandardBridge(Node):
         self.declare_parameter("battery_topic", "")              # defaults to <ns>/battery_state
         self.declare_parameter("hitch_timeout_s", 600.0)         # a tow is given up when the unit is not on the hook by then
         self.declare_parameter("offline_after_s", 10.0)          # no odom for this long -> status offline
+        self.declare_parameter("link_timeout_s", 5.0)            # nothing from ARCADIA for this long -> stop, give the mission up
+        self.declare_parameter("pose_timeout_s", 3.0)            # no position for this long -> the same
         self.robot_id = str(self.get_parameter("robot_id").value)
-        self.robot_type = str(self.get_parameter("robot_type").value) or DEFAULT_TYPE.get(self.robot_id.split("-")[0], "seeder_ugv")
+        self.robot_type = str(self.get_parameter("robot_type").value) or TYPE_OF.get(self.robot_id) \
+            or DEFAULT_TYPE.get(self.robot_id.split("-")[0], "seeder_ugv")
         self.tol = float(self.get_parameter("goal_tolerance_m").value)
         self.frame = str(self.get_parameter("frame_id").value)
         self.ns = f"/arcadia/{self.robot_id.replace('-', '_')}"
@@ -86,12 +99,19 @@ class StandardBridge(Node):
         self.pose: tuple[float, float, float, float] | None = None   # x, y, z, yaw (ENU)
         self.speed = 0.0
         self.last_odom = 0.0
+        self.track: tuple[float, float, float] | None = None         # x, y, time: speed and heading from fixes alone
+        self.heard = 0.0                   # the last heartbeat from ARCADIA (times are monotonic: NTP may set the clock)
+        self.link_lost = True              # until the first heartbeat
+        self.session = ""                  # goes out with every announcement (robot_online)
+        self.acked = False                 # ARCADIA's heartbeat repeats our session: it knows us as we are now
+        self.beats: dict[str, int] = {}    # heartbeats in a row that disagree with us (see heed_heartbeat)
         self.batt_pct = 100.0
         self.batt_v = 0.0
         self.batt_a = 0.0
         self.charging = False
         self.status = "idle"
         self.fault = ""
+        self.fault_text = ""
         self.errors: set[str] = set()      # names of this robot's diagnostics whose last level was an error
         self.estop = False
         self.active = True    # False: switched off by the operator, takes no missions
@@ -115,7 +135,7 @@ class StandardBridge(Node):
         self.pub_zones = self.create_publisher(String, "/arcadia/zones_json", latched)
         self.create_subscription(Odometry, p("odom_topic", "odom"), self.on_odom, sensor)
         self.create_subscription(NavSatFix, p("fix_topic", "fix"), self.on_fix, sensor)
-        self.create_subscription(BatteryState, p("battery_topic", "battery_state"), self.on_battery, 10)
+        self.create_subscription(BatteryState, p("battery_topic", "battery_state"), self.on_battery, sensor)      # best effort hears both kinds of publisher
         self.create_subscription(Bool, f"{self.ns}/reached", self.on_reached, 10)
         self.create_subscription(Bool, f"{self.ns}/hitched", self.on_hitched, 10)
         self.create_subscription(DiagnosticArray, "/diagnostics", self.on_diag, 10)
@@ -212,8 +232,9 @@ class StandardBridge(Node):
         q = m.pose.pose.orientation
         self.pose = (m.pose.pose.position.x, m.pose.pose.position.y, m.pose.pose.position.z, yaw_of(q))
         self.speed = math.hypot(m.twist.twist.linear.x, m.twist.twist.linear.y)
-        self.last_odom = time.time()
+        self.last_odom = time.monotonic()
         if m.header.frame_id and m.header.frame_id != self.frame:
+            self.get_logger().warning(f"routes are now sent in frame '{m.header.frame_id}': its zero point must be the farm origin")
             self.frame = m.header.frame_id
 
     def on_fix(self, m: NavSatFix) -> None:
@@ -222,13 +243,18 @@ class StandardBridge(Node):
         xy = self.to_xy(m.latitude, m.longitude)
         if not xy:
             return
-        yaw = self.pose[3] if self.pose else 0.0
-        if self.pose:   # heading from the track made good
-            dx, dy = xy[0] - self.pose[0], xy[1] - self.pose[1]
-            if math.hypot(dx, dy) > 0.3:
+        yaw, now = self.pose[3] if self.pose else 0.0, time.monotonic()
+        if self.track is None:
+            self.track = (*xy, now)
+        dx, dy, dt = xy[0] - self.track[0], xy[1] - self.track[1], now - self.track[2]
+        moved = math.hypot(dx, dy)
+        if dt > 0.1 and (moved > 0.3 or dt > 2.0):      # heading and speed from the track made good
+            if moved > 0.3:
                 yaw = math.atan2(dy, dx)
+            self.speed = moved / dt if moved > 0.3 else 0.0
+            self.track = (*xy, now)
         self.pose = (xy[0], xy[1], max(0.0, (m.altitude or 0.0)) if self.robot_type == "scout_uav" else 0.0, yaw)
-        self.last_odom = time.time()
+        self.last_odom = time.monotonic()
         o = Odometry()
         o.header.stamp = self.stamp(); o.header.frame_id = self.frame; o.child_frame_id = f"{self.robot_id}/base_link"
         o.pose.pose.position.x, o.pose.pose.position.y, o.pose.pose.position.z = self.pose[0], self.pose[1], self.pose[2]
@@ -245,6 +271,9 @@ class StandardBridge(Node):
         if not math.isnan(m.current):
             self.batt_a = m.current
         self.charging = m.power_supply_status == BatteryState.POWER_SUPPLY_STATUS_CHARGING
+        if self.charging and self.status == "idle" and not self.mission and self.batt_pct < 99.5:      # on its charger: not free for work
+            self.status = "charging"
+            self.emit("charging_started", battery_pct=round(self.batt_pct, 1))
         if self.status == "charging" and (not self.charging or self.batt_pct >= 99.5):     # full, or off the charger
             self.status = self.resting()
             self.emit("charged", battery_pct=round(self.batt_pct, 1))
@@ -269,10 +298,8 @@ class StandardBridge(Node):
         err = next((s for s in mine if level_of(s) >= 2), None)
         if err and not self.fault:
             self.fault = (err.name.split("/")[-1] or "fault").replace(" ", "_").lower()
-            self.status = "fault"
-            # it stops for this, so somebody has to fetch it, whatever the vendor calls the component
-            self.emit("fault_detected", "ERROR", fault=self.fault, requires_tow=True, params={"message": err.message},
-                      x=self.pose[0] if self.pose else 0.0, y=self.pose[1] if self.pose else 0.0, battery_pct=round(self.batt_pct, 1))
+            self.fault_text, self.status = err.message, "fault"
+            self.report_fault()
             self.drop_mission(reason=self.fault)
         elif self.fault and not self.errors:
             self.fault = ""
@@ -280,19 +307,21 @@ class StandardBridge(Node):
             self.emit("fault_cleared", recharged=False)
             self.sync_stop()
 
+    def report_fault(self) -> None:
+        # it stops for this, so somebody has to fetch it, whatever the vendor calls the component
+        self.emit("fault_detected", "ERROR", fault=self.fault, requires_tow=True, params={"message": self.fault_text},
+                  x=self.pose[0] if self.pose else 0.0, y=self.pose[1] if self.pose else 0.0, battery_pct=round(self.batt_pct, 1))
+
     # ------------------------------------------------------------------ ARCADIA -> robot
     def on_command(self, msg: Command) -> None:
         payload = json.loads(msg.payload_json or "{}")
-        if msg.kind == "world_load" and not msg.robot_id:
-            origin = ((payload.get("world") or {}).get("farm") or {}).get("origin")
-            if origin and not (self.get_parameter("origin_lat").value or self.get_parameter("origin_lon").value):
-                self.origin = (float(origin["lat"]), float(origin["lng"]))
-                self.get_logger().info(f"farm origin {self.origin[0]:.6f}, {self.origin[1]:.6f}")
-            me = next((r for r in (payload.get("world") or {}).get("robots", []) if r.get("id") == self.robot_id), None)
-            if me and not self.mission and self.status in ("idle", "offline"):      # a newly activated farm says who is switched on
-                self.active = bool(me.get("active", True))
-                self.status = self.resting()
+        if msg.kind == "heartbeat":
+            self.heard = time.monotonic()
+            self.heed_heartbeat(payload)
             return
+        if msg.kind == "world_load" and not msg.robot_id:
+            self.set_origin(((payload.get("world") or {}).get("farm") or {}).get("origin"))
+            return      # who is switched on comes with the heartbeat: a new farm does not wake a machine
         if msg.kind == "zones" and not msg.robot_id:
             self.zones = [z for z in payload.get("zones", []) if len(z.get("xy", [])) >= 3]
             self.pub_zones.publish(String(data=json.dumps(self.zones, separators=(",", ":"))))
@@ -305,22 +334,16 @@ class StandardBridge(Node):
                 self.pub_keepout.publish(poly)
             self.heed_zones()
             return
-        if msg.kind == "estop" and not msg.robot_id:
-            self.estop = True
-            self.status = "estop"
-            self.drop_mission(reason="emergency stop")
-            return
-        if msg.kind == "estop_release" and not msg.robot_id:
-            self.estop = False
-            if self.status == "estop":
-                self.status = self.resting()
-            self.sync_stop()      # still held until the next mission
+        if msg.kind in ("estop", "estop_release") and not msg.robot_id:
+            self.set_estop(msg.kind == "estop")
             return
         if msg.robot_id != self.robot_id:
             return
         if msg.kind in ("mission", "tow"):
-            if self.estop or self.fault or not self.active:
-                self.emit("mission_failed", "WARN", mission_id=payload.get("mission_id", ""), reason="robot unavailable", kind=payload.get("kind"))
+            why = "robot unavailable" if self.estop or self.fault or not self.active else \
+                "the robot has only just connected again: repeat the order" if self.link_lost or not self.acked else ""
+            if why:     # the second: an order that waited in the network while the link was down must not start the robot
+                self.emit("mission_failed", "WARN", mission_id=payload.get("mission_id", ""), reason=why, kind=payload.get("kind"))
                 return
             if msg.kind == "tow":
                 payload["kind"] = "tow"
@@ -339,19 +362,66 @@ class StandardBridge(Node):
             self.emit("fault_cleared", recharged=bool(payload.get("recharge")))
             self.sync_stop()
         elif msg.kind == "set_active":
-            self.active = bool(payload.get("active", True))
-            if not self.active:
-                self.drop_mission(reason="powered down")
-            if not self.active or self.status == "offline":
-                self.status = self.resting()
-            self.emit("robot_power", active=self.active)
+            self.set_active(bool(payload.get("active", True)))
         elif msg.kind == "chaos":
             self.get_logger().warning("chaos injection ignored on a real robot")
+
+    def set_origin(self, origin: dict | None) -> None:
+        if not origin or self.get_parameter("origin_lat").value or self.get_parameter("origin_lon").value:
+            return
+        new = (float(origin["lat"]), float(origin["lng"]))
+        if new != self.origin:
+            if self.mission:        # its route counts from the old zero point
+                self.give_up("the farm origin changed")
+            self.origin, self.track = new, None
+            self.get_logger().info(f"farm origin {new[0]:.6f}, {new[1]:.6f}")
+
+    def set_estop(self, engaged: bool) -> None:
+        self.estop = engaged
+        if engaged:
+            self.status = "estop"
+            self.drop_mission(reason="emergency stop")
+            return
+        if self.status == "estop":
+            self.status = self.resting()
+        self.sync_stop()      # still held until the next mission
+
+    def set_active(self, active: bool, report: bool = True) -> None:
+        self.active = active
+        if not active:
+            self.drop_mission(reason="powered down")
+        if not active or self.status == "offline":
+            self.status = self.resting()
+        if report:
+            self.emit("robot_power", active=active)
+
+    def heed_heartbeat(self, p: dict) -> None:
+        """Once a second the backend repeats what must be true here, so neither a lost message nor a restart of
+        this node leaves the robot with an old answer. Stopping counts at once; what would let the robot move
+        again has to be said twice in a row, since a heartbeat may cross with the command that changed it."""
+        self.set_origin(p.get("origin"))
+        self.acked = bool(self.session) and (p.get("real") or {}).get(self.robot_id) == self.session
+        self.beats["unknown"] = 0 if self.acked or not self._announced else self.beats.get("unknown", 0) + 1
+        if self.beats["unknown"] >= 3:      # the announcement got lost, or ARCADIA has forgotten us: without it the
+            self.beats["unknown"] = 0       # rules for real robots do not hold there
+            self._announced = False
+        for name, want, have, apply in (("estop", p.get("estop"), self.estop, self.set_estop),
+                                        ("off", self.robot_id in p["off"] if "off" in p else None, not self.active, lambda off: self.set_active(not off, report=False))):
+            if want is None or bool(want) == have:
+                self.beats[name] = 0
+                continue
+            self.beats[name] = self.beats.get(name, 0) + 1
+            if want or self.beats[name] >= 2:
+                self.beats[name] = 0
+                apply(bool(want))
 
     def start_mission(self, m: dict) -> None:
         wps = [w for w in (self.waypoint_xy(w) for w in m.get("waypoints") or []) if w]
         if not wps:
             self.emit("mission_failed", "WARN", mission_id=m.get("mission_id", ""), reason="no usable waypoints (no ENU xy and no farm origin for lat/lng)", kind=m.get("kind"))
+            return
+        if self.lost_pose():
+            self.emit("mission_failed", "WARN", mission_id=m.get("mission_id", ""), reason="the robot does not report its position", kind=m.get("kind"))
             return
         self.mission = {**m, "_wps": wps}
         self.status = "towing" if m.get("kind") == "tow" else "active"
@@ -393,11 +463,40 @@ class StandardBridge(Node):
         self.pub_goal.publish(self.pose_msg(*wps[0]))
 
     # ------------------------------------------------------------------ progress
+    def lost_pose(self) -> bool:
+        return not self.pose or time.monotonic() - self.last_odom > float(self.get_parameter("pose_timeout_s").value)
+
+    def watch(self) -> None:
+        """Never let the robot drive on without ARCADIA or without knowing where it is."""
+        silent = not self.heard or time.monotonic() - self.heard > float(self.get_parameter("link_timeout_s").value)
+        if silent and not self.link_lost:
+            self.link_lost, self.acked = True, False
+            self.get_logger().warning("ARCADIA is silent: stopping until it is back and gives a new order")
+            self.give_up("the link to ARCADIA was lost")
+        elif self.link_lost and not silent:
+            self.link_lost = False
+            self._announced = False      # what ARCADIA believes about this robot is out of date
+            self.get_logger().info("connected to ARCADIA")
+        if self.mission and self.lost_pose():
+            self.get_logger().warning("no position from the robot: stopping")
+            self.give_up("the robot lost its position")
+
+    def give_up(self, reason: str) -> None:
+        if self.mission:
+            self.status = self.resting()
+            self.drop_mission(reason=reason)
+        else:
+            self.sync_stop()
+
     def tick(self) -> None:
-        now = time.time()
-        if self.pose and not self._announced:
-            self._announced = True
-            self.emit("robot_online", type=self.robot_type, active=self.active, battery_pct=self.batt_pct, x=self.pose[0], y=self.pose[1])
+        now = time.monotonic()
+        self.watch()
+        if self.pose and not self._announced and not self.link_lost:
+            self._announced, self.acked, self.session = True, False, uuid.uuid4().hex[:8]
+            self.give_up("ARCADIA did not know the robot any more")      # it closes our mission on this announcement
+            self.emit("robot_online", type=self.robot_type, real=True, session=self.session, active=self.active, battery_pct=self.batt_pct, x=self.pose[0], y=self.pose[1])
+            if self.fault:      # ... and our incidents: report the one that is still there
+                self.report_fault()
         stale = self.last_odom and now - self.last_odom > float(self.get_parameter("offline_after_s").value)
         if self.hitch_by:
             if now > self.hitch_by:
@@ -426,7 +525,7 @@ class StandardBridge(Node):
     def wait_for_hitch(self) -> None:
         """At the unit: stand still until it is reported on the hook."""
         self.halt()
-        self.hitch_by = time.time() + float(self.get_parameter("hitch_timeout_s").value)
+        self.hitch_by = time.monotonic() + float(self.get_parameter("hitch_timeout_s").value)
         self.get_logger().info(f"at {self.mission.get('target_robot')}: waiting for {self.ns}/hitched")
 
     def finish_mission(self) -> None:
@@ -448,13 +547,24 @@ def level_of(status) -> int:
     return status.level[0] if isinstance(status.level, (bytes, bytearray)) else int(status.level)
 
 
+def _leave(*_) -> None:
+    for s in (signal.SIGINT, signal.SIGTERM):       # ros2 launch and the terminal both send one: the second must not cut the stop short
+        signal.signal(s, signal.SIG_IGN)
+    raise KeyboardInterrupt
+
+
 def main(args=None) -> None:
-    rclpy.init(args=args)
+    # our own handlers: with those of rclpy the topics are gone before the robot can be told to stop
+    rclpy.init(args=args, signal_handler_options=SignalHandlerOptions.NO)
+    for s in (signal.SIGINT, signal.SIGTERM):
+        signal.signal(s, _leave)
     node = StandardBridge()
     try:
         rclpy.spin(node)
     except (KeyboardInterrupt, rclpy.executors.ExternalShutdownException):
-        pass
+        if rclpy.ok():
+            node.give_up("the adapter was shut down")
+            time.sleep(0.3)     # let it go out
     finally:
         node.destroy_node()
         rclpy.try_shutdown()

@@ -40,6 +40,7 @@ function summarize(p: Record<string, unknown>, section?: string | null) {
   if (p.kg) parts.push(`${p.kg} kg`)
   if (p.crop) parts.push(String(p.crop))
   if (p.sections_observed) parts.push(`${p.sections_observed} sections`)
+  if (p.reason && p.reason !== 'cancelled') parts.push(String(p.reason))
   if (p.target) parts.push(`→ ${p.target}`)
   if (p.title) parts.push(String(p.title))
   if (section) parts.push(`section ${section}`)

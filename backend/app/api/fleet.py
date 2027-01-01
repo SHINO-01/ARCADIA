@@ -21,6 +21,12 @@ def _powered(robot: Robot) -> None:
         raise HTTPException(409, f"{robot.name} is powered down: switch it on first")
 
 
+async def _reachable(live: dict) -> None:
+    """Real robots only: connected, and not while the world model plays what-if."""
+    if why := fleet.why_not(live, await fleet.world_mode()):
+        raise HTTPException(409, why)
+
+
 @router.get("")
 async def get_fleet(s: AsyncSession = Depends(get_session)):
     live = await fleet.get_fleet()
@@ -39,10 +45,18 @@ async def estop_state():
 
 
 @router.post("/estop")
-async def estop(request: Request):
+async def estop(request: Request, s: AsyncSession = Depends(get_session)):
     """Fleet emergency stop: every robot halts now and drops its mission; dispatch pauses."""
     from app.services.audit import actor_of
     await fleet.set_estop(True, actor_of(request))
+    # the release must not set a real robot in motion: nothing waits for it, and automatic work needs Auto again
+    real = [rid for rid, st in (await fleet.get_fleet()).items() if fleet.is_real(st)]
+    if real:
+        await s.execute(update(Mission).where(Mission.robot_id.in_(real), Mission.status == "queued")
+                        .values(status="cancelled", result={"reason": "emergency stop"}))
+        await s.commit()
+        for rid in real:
+            await fleet.update_robot(rid, manual_override=True)
     return {"engaged": True}
 
 
@@ -67,6 +81,7 @@ async def operator_dispatch(robot_id: str, body: DispatchRequest, s: AsyncSessio
         raise HTTPException(409, "emergency stop is engaged: release it before dispatching")
     origin = Origin(farm.centroid_lat, farm.centroid_lng)
     live = await fleet.get_robot(robot_id) or {}
+    await _reachable(live)
     rx, ry = float(live.get("x", robot.x or 0)), float(live.get("y", robot.y or 0))
     z = 6.0 if robot.type == "scout_uav" else 0.0
     kind = body.kind if body.kind in ("goto", "seed", "fertilise", "weed", "spray", "harvest", "survey", "charge") else "goto"
@@ -74,7 +89,9 @@ async def operator_dispatch(robot_id: str, body: DispatchRequest, s: AsyncSessio
         kind = "survey"  # the scout carries cameras, not tools: it inspects the section instead
     payload: dict = {}
     target_section = body.target_section
-    from app.services.dispatcher import ground_route, section_mission
+    from app.services.dispatcher import can_do, ground_route, section_mission
+    if not can_do(robot.type, kind, fleet.is_real(live)):
+        raise HTTPException(409, f"{robot.name} is a real robot without a tool for that job ({kind})")
     sec = None
     if body.target_section:
         sec = (await s.execute(select(FieldSection).where(FieldSection.farm_id == farm.id, FieldSection.id == body.target_section))).scalar_one_or_none()
@@ -159,6 +176,7 @@ async def _route_waypoints(s: AsyncSession, robot_id: str, body: RouteRequest) -
             raise HTTPException(409, f"waypoint is inside keep-out zone '{hit.get('name') or hit['id']}'")
     if await fleet.is_estopped():
         raise HTTPException(409, "emergency stop is engaged: release it before sending robots anywhere")
+    await _reachable(await fleet.get_robot(robot_id) or {})
     if robot.type == "scout_uav":
         for x, y in pts:
             lat, lng = origin.to_latlng(x, y)
@@ -230,7 +248,10 @@ async def return_home(robot_id: str, s: AsyncSession = Depends(get_session)):
     if robot is None or not robot.farm_id:
         raise HTTPException(404, "robot not found")
     _powered(robot)
+    if await fleet.is_estopped():
+        raise HTTPException(409, "emergency stop is engaged: release it before sending robots anywhere")
     live = await fleet.get_robot(robot_id) or {}
+    await _reachable(live)
     rx, ry = float(live.get("x", robot.x or 0.0)), float(live.get("y", robot.y or 0.0))
     from app.core.db import sync_session
     from app.services.dispatcher import nearest_dock
@@ -278,6 +299,8 @@ async def set_power(robot_id: str, active: bool, s: AsyncSession = Depends(get_s
         await s.execute(update(Mission).where(Mission.robot_id == robot_id, Mission.status.in_(("queued", "dispatched", "running")))
                         .values(status="cancelled", result={"reason": "switched off by the operator"}))
     await s.commit()
+    st = await fleet.update_robot(robot_id, active=active, status="idle" if active else "offline")     # first: the heartbeat repeats it
+    if fleet.is_real(st):
+        await fleet.remember_real(robot_id, active)
     await fleet.send_command(Command(kind="set_active", robot_id=robot_id, payload={"active": active}))
-    await fleet.update_robot(robot_id, active=active, status="idle" if active else "offline")
     return {"ok": True, "active": active}

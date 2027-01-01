@@ -1,7 +1,7 @@
 """ARCADIA on real robots: no Webots, no simulated controllers.
 
     ros2 launch arcadia_bringup real_robot.launch.py robots:=ugv-1,uav-1 [api_url:=http://farm-server:8080/api]
-        [goal_tolerance_m:=1.0] [origin_lat:=0 origin_lon:=0]
+        [goal_tolerance_m:=1.0] [origin_lat:=0 origin_lon:=0] [link_timeout_s:=5.0] [pose_timeout_s:=3.0]
 
 Starts one `standard_bridge` per robot (ARCADIA commands <-> nav_msgs/Path, PoseStamped goals,
 Bool e-stop; Odometry / NavSatFix / BatteryState / diagnostics -> ARCADIA state), plus the same
@@ -26,10 +26,11 @@ def _nodes(context, *args, **kwargs):
     tol = float(LaunchConfiguration("goal_tolerance_m").perform(context))
     lat = float(LaunchConfiguration("origin_lat").perform(context))
     lon = float(LaunchConfiguration("origin_lon").perform(context))
+    limits = {k: float(LaunchConfiguration(k).perform(context)) for k in ("link_timeout_s", "pose_timeout_s")}
     bringup_share = get_package_share_directory("arcadia_bringup")
     bridges = [
         Node(package="arcadia_robot_adapter", executable="standard_bridge", name=f"bridge_{r.replace('-', '_')}", output="screen",
-             parameters=[{"robot_id": r, "goal_tolerance_m": tol, "origin_lat": lat, "origin_lon": lon}], respawn=True, respawn_delay=3.0)
+             parameters=[{"robot_id": r, "goal_tolerance_m": tol, "origin_lat": lat, "origin_lon": lon, **limits}], respawn=True, respawn_delay=3.0)
         for r in robots
     ]
     throttle = Node(package="arcadia_sim", executable="telemetry_throttle", name="telemetry_throttle", output="screen",
@@ -49,5 +50,7 @@ def generate_launch_description() -> LaunchDescription:
         DeclareLaunchArgument("goal_tolerance_m", default_value="1.0"),
         DeclareLaunchArgument("origin_lat", default_value="0.0", description="farm origin override (else from world_load)"),
         DeclareLaunchArgument("origin_lon", default_value="0.0"),
+        DeclareLaunchArgument("link_timeout_s", default_value="5.0", description="stop the robot when ARCADIA is silent for this long"),
+        DeclareLaunchArgument("pose_timeout_s", default_value="3.0", description="stop the robot when it reports no position for this long"),
         OpaqueFunction(function=_nodes),
     ])

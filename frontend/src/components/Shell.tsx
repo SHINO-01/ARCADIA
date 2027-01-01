@@ -59,13 +59,18 @@ export function StatusBar({ fps }: { fps: number }) {
   const fleet = useLive((s) => s.fleet)
   const { farm, view } = useUI()
   const active = Object.values(fleet).filter((r) => r.active).length
+  const real = Object.values(fleet).some((r) => r.real)
   const estop = useLive((s) => s.estop)
   const notify = useUI((s) => s.notify)
   const user = useUI((s) => s.user)
   const toggleEstop = async () => {
     try {
       if (estop) { if (!window.confirm('Release the emergency stop? Robots will accept missions again.')) return; await api.estopRelease(); notify('Emergency stop released', 'ok') }
-      else { await api.estop(); notify('EMERGENCY STOP: every robot halted', 'err') }
+      else {
+        await api.estop()
+        const unheard = Object.values(useLive.getState().fleet).filter((r) => r.real && r.active && (r.status === 'offline' || !useLive.getState().bridge?.ros_connected)).map((r) => r.id)
+        notify(unheard.length ? `EMERGENCY STOP set, but ${unheard.join(', ')} cannot be reached: stop it by hand` : 'EMERGENCY STOP sent to every robot', 'err')
+      }
     } catch (e) { notify((e as Error).message, 'err') }
   }
   const bridgeTone = bridge?.ros_connected ? 'var(--color-leaf)' : bridge?.mode === 'headless' ? 'var(--color-sun)' : 'var(--color-alert)'
@@ -84,7 +89,7 @@ export function StatusBar({ fps }: { fps: number }) {
           <OctagonAlert size={12} />{estop ? <span>STOPPED<span className="hidden 2xl:inline"> · release</span></span> : 'E-STOP'}</button>
         <span className="h-4 w-px bg-line" />
         <span className="flex items-center gap-1.5" title="Dashboard link"><Dot color={connected ? 'var(--color-leaf)' : 'var(--color-alert)'} pulse={connected} />link</span>
-        <span className="flex items-center gap-1.5" title={`Simulation bridge: ${bridge?.mode ?? '—'}`}><Radio size={12} style={{ color: bridgeTone }} /><span className="mono hidden w-[96px] truncate lg:inline">{bridge?.ros_connected ? 'ROS 2 · Webots' : bridge?.mode === 'headless' ? 'headless twin' : bridge?.mode ?? '—'}</span></span>
+        <span className="flex items-center gap-1.5" title={`Robot link: ${bridge?.mode ?? '—'}`}><Radio size={12} style={{ color: bridgeTone }} /><span className="mono hidden w-[96px] truncate lg:inline">{bridge?.ros_connected ? (real ? 'ROS 2 · real' : 'ROS 2 · Webots') : bridge?.mode === 'headless' ? 'headless twin' : bridge?.mode ?? '—'}</span></span>
         <span className="mono hidden w-[58px] items-center gap-1.5 md:flex" title="telemetry frames/s"><Satellite size={12} className="shrink-0 text-sky" />{rate} Hz</span>
         <span className="mono hidden w-[40px] items-center gap-1.5 md:flex" title="robots active / cap"><Activity size={12} className="shrink-0 text-leaf" />{active}/2</span>
         <span className={clsx('mono hidden w-[44px] items-center gap-1.5 2xl:flex', view !== 'ops' && view !== 'plan' && 'invisible')} title="map fps"><Gauge size={12} className={clsx('shrink-0', fps >= 55 ? 'text-leaf' : fps >= 30 ? 'text-sun' : 'text-alert')} />{fps}</span>

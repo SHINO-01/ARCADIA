@@ -25,7 +25,7 @@ event concerns (empty if none).
 | kind | emitted by | payload | backend effect |
 |---|---|---|---|
 | `world_loaded` | supervisor / twin | `{sections, source}` | log |
-| `robot_online` | robot controller at boot | `{type, active, battery_pct, x, y}` | fail its in-flight missions, resolve its incidents, reset to idle at the reported position, send it the zones and an e-stop that is still engaged |
+| `robot_online` | robot controller at boot; the real-robot adapter also after a lost link | `{type, active, battery_pct, x, y, real?, session?}` | with `real: true` the robot comes up under manual control, keeps the on/off state the backend knows, and the rules for real robots apply (`docs/INTEGRATION.md`, section 5). Always: fail its in-flight missions, resolve its incidents, reset to idle at the reported position, send it the zones and an e-stop that is still engaged |
 | `section_seen` | supervisor / twin (UAV within `sensor_radius_m` + half a section; 20 s cooldown per section) | `{section, distance_m?, altitude_m?}` | the world model turns it into a noisy multispectral measurement (NDVI, CWSI, weeds, disease, yield estimate) stored on `sections` and pushed as `section` |
 | `mission_started` / `mission_complete` / `mission_failed` | robot | `{kind, reason?, kg?, section?, sections_observed?}` | mission lifecycle, robot status |
 | `seeded` / `fertilised` / `weeded` / `sprayed` / `harvested` | robot (end of the work pass) | `{section, crop}` | the world model applies the operation to the field truth; a harvest books a `yields` row only for crop that was ripe (`kg`, `was` added to the event) |
@@ -52,6 +52,7 @@ event concerns (empty if none).
 | `field_state` | `{s: {section: [height_m, r, g, b, weeds]}}` (deltas, every 2 s) | supervisor paints the world model's crop |
 | `weather` | `{sun_elev, sun_az, light, sky, luminosity, fog_m, wet_tracks, hour}` (every 5 s) | supervisor sun/sky/haze; twin + supervisor bog vehicles down only on wet tracks |
 | `set_irradiance` (broadcast) | `{irradiance, sim_hour}` | robots' solar skins |
+| `heartbeat` (broadcast) | `{estop, origin:{lat,lng}, off:[robot ids], real:{robot id: session}}` (every second, ROS link only) | the real-robot adapter: silence for `link_timeout_s` stops the robot; the content corrects an emergency stop, a power state or a farm origin it missed, A real robot takes orders only while `real` repeats the `session` of its latest `robot_online`, so an order that waited in the network during a dropout is refused; if its session stays away it announces itself again. A simulated robot only looks whether it is listed under `real` by mistake |
 | `pause` / `resume` / `set_speed` | `{factor?}` | headless twin only |
 
 ## Backend fan-out (`/ws/telemetry`)

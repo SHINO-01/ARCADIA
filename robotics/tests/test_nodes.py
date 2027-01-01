@@ -94,8 +94,17 @@ def adapter():
         sb.StandardBridge.sync_stop = real
     node.first_stop = first[0]
     node.stops, node.plans, node.twists, node.events = (record(node, a) for a in ("pub_estop", "pub_plan", "pub_vel", "pub_event"))
+    node.on_odom(Odometry())      # it stands at the farm origin
+    beat(node)
+    node.tick()                   # announces itself ...
+    beat(node)                    # ... and ARCADIA has taken note
     yield node
     node.destroy_node()
+
+
+def beat(node, **p):
+    """ARCADIA's heartbeat, as it is when it knows this robot."""
+    node.on_command(command("heartbeat", **{"estop": False, "off": [], "real": {node.robot_id: node.session}, **p}))
 
 
 def command(kind, robot="", /, **payload):
@@ -270,7 +279,171 @@ def test_a_new_keepout_ends_a_mission_that_still_has_to_cross_it(adapter, rover)
         assert (rover.b.mission is None) == ends
 
 
-def test_a_new_farm_switches_a_real_robot_on_again(adapter):
+def test_a_new_farm_does_not_switch_a_real_robot_on(adapter):
     adapter.on_command(command("set_active", "ugv-1", active=False))
     adapter.on_command(command("world_load", world={"robots": [{"id": "ugv-1", "active": True}]}))
+    assert not adapter.active and adapter.status == "offline"
+
+
+# ------------------------------------------------------------------ real robots: silence, heartbeats, charging
+@pytest.fixture
+def clock(monkeypatch):
+    from arcadia_robot_adapter import standard_bridge as sb
+    now = types.SimpleNamespace(t=sb.time.monotonic())
+    monkeypatch.setattr(sb.time, "monotonic", lambda: now.t)
+    return now
+
+
+def reasons(adapter):
+    return [json.loads(e.payload_json).get("reason") for e in adapter.events if e.kind == "mission_failed"]
+
+
+def test_a_robot_stops_when_arcadia_goes_silent_and_waits_for_a_new_order(adapter, clock):
+    drive(adapter, (0, 0))
+    adapter.on_command(command("mission", "ugv-1", **MISSION))
+    for _ in range(8):      # two robot seconds at a time, with a heartbeat each
+        clock.t += 2
+        beat(adapter)
+        drive(adapter, (1, 0))
+    assert adapter.mission and adapter.stops[-1].data is False
+    for _ in range(6):
+        clock.t += 1
+        drive(adapter, (2, 0))
+    assert adapter.mission is None and adapter.stops[-1].data is True and adapter.plans[-1].poses == []
+    assert reasons(adapter) == ["the link to ARCADIA was lost"]
+    online = [e.kind for e in adapter.events].count("robot_online")
+    clock.t += 30
+    beat(adapter)
+    drive(adapter, (2, 0))
+    assert adapter.mission is None and adapter.stops[-1].data is True, "it must not drive off again by itself"
+    again = [e for e in adapter.events if e.kind == "robot_online"]
+    assert len(again) == online + 1 and json.loads(again[-1].payload_json)["real"] is True
+    adapter.on_command(command("mission", "ugv-1", **MISSION))
+    assert adapter.mission is None and "repeat the order" in reasons(adapter)[-1], "an order from before the dropout"
+    beat(adapter)
+    adapter.on_command(command("mission", "ugv-1", **MISSION))
+    assert adapter.stops[-1].data is False
+
+
+def test_a_robot_without_a_position_stops_and_takes_no_orders(adapter, clock):
+    drive(adapter, (0, 0))
+    adapter.on_command(command("mission", "ugv-1", **MISSION))
+    for _ in range(4):
+        clock.t += 1
+        beat(adapter)
+        adapter.tick()
+    assert adapter.mission is None and adapter.stops[-1].data is True and reasons(adapter) == ["the robot lost its position"]
+    adapter.on_command(command("mission", "ugv-1", **MISSION))
+    assert adapter.mission is None and adapter.stops[-1].data is True
+    drive(adapter, (0, 0))
+    adapter.on_command(command("mission", "ugv-1", **MISSION))
+    assert adapter.mission is not None
+
+
+def test_the_heartbeat_repairs_what_a_lost_message_left_behind(adapter):
+    adapter.on_command(command("mission", "ugv-1", **MISSION))
+    beat(adapter, estop=True)        # the stop itself never arrived
+    assert adapter.estop and adapter.mission is None and adapter.stops[-1].data is True and adapter.status == "estop"
+    beat(adapter)
+    assert adapter.estop, "one heartbeat may be older than the stop"
+    beat(adapter)
+    assert not adapter.estop and adapter.stops[-1].data is True and adapter.status == "idle"
+    beat(adapter, off=["ugv-1", "agv-1"])
+    assert not adapter.active and adapter.status == "offline"
+    beat(adapter); beat(adapter)
     assert adapter.active and adapter.status == "idle"
+    assert "robot_power" not in [e.kind for e in adapter.events], "ARCADIA knows: an echo could overwrite a newer switch"
+    beat(adapter, origin={"lat": 10.0, "lng": 20.0})     # after a restart of the adapter nobody sends the world again
+    assert adapter.origin == (10.0, 20.0)
+
+
+def test_speed_and_heading_from_gps_alone(adapter, clock):
+    from sensor_msgs.msg import NavSatFix
+    beat(adapter, origin={"lat": 0.0, "lng": 0.0})
+    for i in range(40):     # 10 Hz, 1.4 m/s to the west: 0.14 m a fix
+        clock.t += 0.1
+        m = NavSatFix(latitude=0.0, longitude=-0.14 * i / 111_320.0)
+        m.status.status = 0
+        adapter.on_fix(m)
+    assert abs(adapter.speed - 1.4) < 0.1 and abs(abs(adapter.pose[3]) - 3.14159) < 0.05
+    for _ in range(25):
+        clock.t += 0.1
+        adapter.on_fix(m)
+    assert adapter.speed == 0.0
+
+
+def test_a_robot_on_its_charger_is_not_free_for_work(adapter):
+    from sensor_msgs.msg import BatteryState
+    on, off = BatteryState.POWER_SUPPLY_STATUS_CHARGING, BatteryState.POWER_SUPPLY_STATUS_DISCHARGING
+    adapter.on_battery(BatteryState(percentage=0.5, power_supply_status=on))
+    assert adapter.status == "charging" and adapter.events[-1].kind == "charging_started"
+    adapter.on_battery(BatteryState(percentage=0.6, power_supply_status=off))
+    assert adapter.status == "idle"
+    adapter.on_command(command("mission", "ugv-1", **MISSION))
+    adapter.on_battery(BatteryState(percentage=0.6, power_supply_status=on))        # a solar roof, say
+    assert adapter.status == "active"
+
+
+def test_a_robot_arcadia_does_not_know_announces_itself_again_and_waits(adapter):
+    online = lambda: [e.kind for e in adapter.events].count("robot_online")     # noqa: E731
+    drive(adapter, (0, 0))
+    adapter.on_command(command("mission", "ugv-1", **MISSION))
+    n, old = online(), adapter.session
+    for real in ({}, {}, None, {}, {}):     # the announcement may still be on its way
+        beat(adapter, **({} if real is None else {"real": real}))
+        drive(adapter, (0, 0))
+    assert online() == n and adapter.mission
+    beat(adapter, real={"agv-1": "x"})
+    drive(adapter, (0, 0))
+    assert online() == n + 1 and adapter.mission is None and adapter.stops[-1].data is True
+    beat(adapter, real={"ugv-1": old})      # an answer to the announcement before
+    adapter.on_command(command("mission", "ugv-1", **MISSION))
+    assert adapter.mission is None
+    beat(adapter)
+    adapter.on_command(command("mission", "ugv-1", **MISSION))
+    assert adapter.mission
+
+
+def test_nothing_is_announced_before_arcadia_is_there():
+    from arcadia_robot_adapter import standard_bridge as sb
+    node = sb.StandardBridge()
+    try:
+        events = record(node, "pub_event")
+        node.on_odom(Odometry())
+        node.on_command(command("world_load", world={"farm": {"origin": {"lat": 1.0, "lng": 2.0}}}))      # from the world_fetcher next door
+        node.tick()
+        assert not events and node.origin == (1.0, 2.0)
+        beat(node)
+        node.tick()
+        assert [e.kind for e in events] == ["robot_online"]
+    finally:
+        node.destroy_node()
+
+
+def test_a_breakdown_is_reported_again_after_a_dropout(adapter, clock):
+    s = DiagnosticStatus(name="ugv-1/motors", level=DiagnosticStatus.ERROR, message="hot")
+    adapter.on_diag(DiagnosticArray(status=[s]))
+    assert adapter.fault == "motors"
+    clock.t += 30
+    drive(adapter, (0, 0))
+    beat(adapter)
+    drive(adapter, (0, 0))
+    assert [e.kind for e in adapter.events][-2:] == ["robot_online", "fault_detected"] and "hot" in adapter.events[-1].payload_json
+
+
+def test_a_new_farm_origin_ends_the_mission(adapter):
+    beat(adapter, origin={"lat": 1.0, "lng": 2.0})
+    adapter.on_command(command("mission", "ugv-1", **MISSION))
+    beat(adapter, origin={"lat": 1.0, "lng": 2.0})
+    assert adapter.mission
+    beat(adapter, origin={"lat": 1.1, "lng": 2.0})
+    assert adapter.mission is None and adapter.stops[-1].data is True and reasons(adapter) == ["the farm origin changed"]
+
+
+def test_a_simulated_robot_taken_for_a_real_one_announces_itself_again(rover):
+    rover._announced = True
+    for real in ({"ugv-1": "x"}, {"ugv-1": "x"}, {}, {"ugv-1": "x"}, {"ugv-1": "x"}):
+        rover.on_command(command("heartbeat", real=real))
+    assert rover._announced
+    rover.on_command(command("heartbeat", real={"ugv-1": "x"}))
+    assert not rover._announced
