@@ -29,7 +29,7 @@ dashboard cannot tell them apart.
 | `<ns>/battery_state` | `sensor_msgs/BatteryState` | `percentage` (0–1 or 0–100), `voltage`, `current`, `power_supply_status` for charging. |
 | `<ns>/reached` | `std_msgs/Bool` | optional. `true` when the stack reports the current goal reached; otherwise the bridge uses distance (`goal_tolerance_m`). |
 | `<ns>/hitched` | `std_msgs/Bool` | logistics AGV only. A tow stops at the unit to fetch; publish `true` once it is on the hook (from the winch, or a button), and the bridge sends the way to the repair station. Without it the tow is given up after `hitch_timeout_s` and goes back to the operator. |
-| `<ns>/points` | `sensor_msgs/PointCloud2` | optional. The robot's LiDAR in its own frame (x forward, y left, z up). `telemetry_throttle` thins it to ≤ 600 points at ≤ 2 Hz (`/arcadia/scan`) and the dashboard draws the real scan around the robot in place of the simulated one. |
+| `<ns>/points` | `sensor_msgs/PointCloud2` | optional. The robot's LiDAR in the robot frame (x forward, y left, z up from the ground). A single flat ring left at z = 0 is drawn at 0.6 m. `telemetry_throttle` thins it to ≤ 600 points at ≤ 2 Hz (`/arcadia/scan`) and the dashboard draws the real scan around the robot in place of the simulated one. |
 | `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | optional. A status with the robot id as one segment of its name (`arcadia/ugv-1/motors`) at level `ERROR` becomes an ARCADIA fault (incident, tow if the fleet has an AGV). It clears when every name that reported an error is back below `ERROR`; names may come in separate messages. |
 
 ## 2. What the robot must consume

@@ -241,9 +241,27 @@ password before showing the farm to anyone you do not trust; `setup.sh --no-auth
 | **1** | **Farm** | The setup wizard: draw or import the field boundary (satellite map), read the site analysis (roads, buildings, flat farmland or not, climate, soil), optimise the bed layout, choose the crop from the Monte Carlo season results, go live. Once a layout exists the field is shown in 3D here. Export buttons (GeoJSON, as-applied CSV) sit next to the farm's name. |
 | **2** | **World** | The agronomic twin: weather now and the 7-day outlook, soil water, crop stages, yield forecast (P10/P50/P90), field-operation campaigns, anomaly alerts, irrigation settings. The **Simulation** switch in the status bar opens the sandbox with speed controls and what-if scenarios. |
 | **3** | **Operations** | The farm as an RTS map. Drag, arrow keys or push the mouse to the edge to pan; wheel to zoom. Click a unit (or its card) to select it, right-click the ground to send it there, shift+right-click to lay waypoints then press the button beside the loop switch: **Patrol** while the switch is on (as it is at first), **Go** when it is off. The command bar also arms a task (Sow, Fertilise, Weed, Spray, Harvest, Survey) that you drop on a bed section. **Zones** draws keep-out and slow zones on the ground; **E-STOP** halts the fleet. |
-| **4** | **3D twin** | The same farm with the camera controls: **Map**, **Top**, **Follow** and **POV** (keys O, T, F, P), the simulated LiDAR with its bird's-eye panel and per-object detections, and Webots' own camera when the physics simulator runs. |
+| **4** | **3D twin** | The same farm with the camera controls: **Map**, **Top**, **Follow** and **POV** (keys O, T, F, P), the simulated LiDAR with its bird's-eye panel and per-object detections, the **Sensors** style (key V, also in Operations), and Webots' own camera when the physics simulator runs. |
 | **5** | **Alerts** | Anomalies, robot incidents (acknowledge, confirm a tow), the chaos engine, the live event feed, the audit log of every action, and (admins) user accounts. |
 | **6** | **Analytics** | Harvest totals, water balance, energy, fleet statistics, the season's daily records. |
+
+### Sensor view
+
+Press **V** (or pick **Sensors** beside *Farm* and *Satellite*) on a live farm. The world disappears and
+only readings are drawn, for the robots that are switched on; press **V** again to return. All four
+cameras work, and units are selected and moved as usual; picking a bed for a task switches back to the farm
+picture, and zones are drawn there. A robot is its outline. The map stays with the tracked robot until you pan away.
+
+| Sensor | What you see | Where it comes from |
+|---|---|---|
+| **LiDAR** | Points coloured by height above the ground, up to 10 m. Older points fade and go after 90 s | The robot's own scans when it sends them, otherwise simulated |
+| **Radar** | Diamonds up to 60 m ahead: red closing, blue moving away, grey still, larger when the echo is strong or moves by itself | Simulated |
+| **Proximity** | Arcs round the body, up to 5 m (drone 10 m), green to red as things get close | Simulated |
+| **Motion** | Heading, the track driven, rings at 10, 20 and 40 m | Telemetry; roll and pitch simulated |
+| **Crop** | NDVI patches on the beds the drone has read, and the drone's reading circle | Telemetry |
+
+The panel on the right switches each one on and off, shows a top-down scope with the robot's nose up, and
+lists the numbers with their source.
 
 ### RTS unit control
 

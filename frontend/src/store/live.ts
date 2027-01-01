@@ -18,6 +18,9 @@ export interface LiveRobot {
   prevLat: number; prevLng: number; prevX: number; prevY: number; prevHeading: number
   tPrev: number; tNext: number
   battery: number; status: string; latency: number
+  // machine readings, and motion worked out from one sample to the next (the sensor view)
+  volts: number; motorTemp: number; cpu: number; accel: number; yawRate: number; tLast: number
+  ref: { t: number; speed: number; heading: number }     // the sample the last motion was worked out from
   trail: TrackPoint[]
 }
 
@@ -37,12 +40,20 @@ function ingestTelemetry(f: TelemetryFrame) {
   if (f.lat == null || f.lng == null) return
   const now = performance.now()
   let r = liveRegistry.get(f.robot_id)
+  const taken = f.stamp ? f.stamp * 1000 : Date.now()
   if (!r) {
     r = { id: f.robot_id, type: f.type ?? 'ugv', lat: f.lat, lng: f.lng, x: f.x, y: f.y, z: f.z, heading: f.heading, speed: f.speed,
       prevLat: f.lat, prevLng: f.lng, prevX: f.x, prevY: f.y, prevHeading: f.heading, tPrev: now, tNext: now + 200, battery: f.battery_pct,
-      status: f.status, latency: f.latency_ms ?? 0, trail: [] }
+      status: f.status, latency: f.latency_ms ?? 0, volts: f.battery_v, motorTemp: f.motor_temp_c, cpu: f.cpu_load, accel: 0, yawRate: 0, tLast: now, ref: { t: taken, speed: f.speed, heading: f.heading }, trail: [] }
     liveRegistry.set(f.robot_id, r)
   } else {
+    const dt = (taken - r.ref.t) / 1000                  // between samples, not arrivals: the network bunches them up
+    if (dt > 0.08 || dt < 0) {
+      const k = dt > 2 || dt < 0 ? 0 : 1, turn = Math.atan2(Math.sin(f.heading - r.ref.heading), Math.cos(f.heading - r.ref.heading))
+      r.accel += ((k * (f.speed - r.ref.speed)) / dt - r.accel) * 0.3; r.yawRate += ((k * turn) / dt - r.yawRate) * 0.3
+      r.ref = { t: taken, speed: f.speed, heading: f.heading }
+    }
+    r.tLast = now; r.volts = f.battery_v; r.motorTemp = f.motor_temp_c; r.cpu = f.cpu_load
     r.prevLat = r.lat; r.prevLng = r.lng; r.prevX = r.x; r.prevY = r.y; r.prevHeading = r.heading
     r.tPrev = now; r.tNext = now + Math.min(400, Math.max(120, now - (r.tPrev || now)))
     r.lat = f.lat; r.lng = f.lng; r.x = f.x; r.y = f.y; r.z = f.z; r.heading = f.heading; r.speed = f.speed

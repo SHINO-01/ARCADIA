@@ -840,8 +840,18 @@ Redis carries **live** state; Postgres keeps **durable** state. Celery uses Redi
     invisible stand-ins that take the LiDAR's rays and the mouse clicks.
   - *Light* (`sun.ts`): sun, sky dome, reflections and shadows from the farm clock and the weather.
   - *Camera* (`cameras.ts`): the map view limits zoom and pan by the ground it covers, so the edge of the
-    map is never in view. *Quality* (`quality.ts`): resolution, detail distances and shadows follow the
+    map is never in view. In the sensor view it moves along with the tracked robot until the user pans.
+    *Quality* (`quality.ts`): resolution, detail distances and shadows follow the
     measured frame rate.
+  - *Sensor view* (`sensors/`, `SensorPanel.tsx`): everything a sensor draws is on render layer 1 and the
+    camera is switched to that layer, so nothing of the world (layer 0) can appear, including objects
+    added later. Name tags, status rings and the operator's own marks are on both. `robot.ts` measures per
+    robot: a 16-ring LiDAR at 14,000 beams/s (the drone scans downwards), a ±60° radar that applies the
+    fourth-power range law, line of sight, resolution cells and Doppler shift, and ultrasonic cones from the
+    body's edge. `points.ts` keeps the LiDAR map: one point per 25 cm cube in a ring buffer of 90,000.
+    A robot's own scans (`/arcadia/scan`) replace the simulated LiDAR while they are under 3 s old, and a
+    robot without telemetry for 3 s shows no readings. Both LiDARs, radar and proximity share the ray
+    casting in `solids.ts`, which tests the stand-in boxes and the ground height function.
   - `lab.html` (dev server only) shows any generated model on its own; `scripts/lab_shots.mjs` takes
     pictures of them.
   Keep-out and slow zones are drawn on the ground of the twin: corners by click, Enter or double
@@ -986,7 +996,8 @@ frontend/src/
   App.tsx, components/       shell, map, panels, setup wizard, Webots view
   altara/renderer.ts         canvas robot renderer
   store/                     live and world stores
-  twin/                      the 3D farm: scene, cameras, LiDAR, light; gen/ builds every model in code
+  twin/                      the 3D farm: scene, cameras, LiDAR, light; gen/ builds every model in code,
+                             sensors/ is the sensor view
   views/                     World, Operations, Alerts, Analytics
 infra/caddy/Caddyfile        routing
 scripts/                     dev backend, demo farm, sim agent
