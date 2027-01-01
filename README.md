@@ -3,15 +3,16 @@
 **A farm you can run before it exists.** Draw a field on a map; ARCADIA reads the land from
 satellite images and ten years of weather, lays out the crop beds and the lanes machines drive on,
 picks the crop that pays best, and then runs the farm: weather, soil water and crops day by day, with
-a drone and rovers scouting, sowing, weeding and harvesting in a 3D world you can watch from above or
-through the robots' own eyes.
+a drone and rovers scouting, sowing, weeding and harvesting in a 3D world you can watch from above,
+through the robots' own eyes, or purely as their sensors measure it.
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/SHINO-01/ARCADIA?quickstart=1)
 
-![A flight over the farm: the map, a rover driving between the crop beds, the drone's own view](docs/media/00-overview.webp)
+![A flight over the farm: the map, a rover driving between the crop beds, the drone's own view, and the same farm as the sensors measure it](docs/media/00-overview.webp)
 
 *North Field, Madera County, California: 16 ha drawn on the map, 477 crop-bed sections, five robots.
-Everything after the first step is this 3D view. Every plant, tree, building and robot in it is generated
+Everything after the first step is this 3D view; at the end the world is switched off and only the robots'
+sensor readings stay. Every plant, tree, building and robot in it is generated
 in code in the browser: there are no model or texture files. [Video](docs/media/00-overview.mp4)*
 
 ## See it work
@@ -23,23 +24,23 @@ Most are filmed in the simulation sandbox, fast-forwarded until a crop stands in
 
 | | |
 |---|---|
-| ![Sign in](docs/media/01-sign-in.webp) **Sign in.** Accounts with viewer / operator / admin roles; every action is written to the audit log with who did it. The demo account is Admin / @dm1n. (Loading the farm is 6× speed.) [Video](docs/media/01-sign-in.mp4) | ![Farm wizard](docs/media/15-farm-wizard.webp) **Draw a field.** The only time you see a map: outline the boundary (or import a GeoJSON / KML / Shapefile), name it, and the site analysis starts: satellite imagery for roads, buildings, trees and water; real elevations to confirm it is flat farmland; ten years of weather; the soil (a typical loam when the soil service is down). (2× speed.) [Video](docs/media/15-farm-wizard.mp4) |
-| ![Layout and crop](docs/media/15b-layout-and-crop.webp) **Lay it out, pick the crop.** The adaptive layout: beds, tramlines, headland and lanes round every obstacle, scored out of 100 before it goes live, shown straight away in 3D. Then every crop is simulated for a whole season on this soil and climate and ranked by yield, margin and risk. (2× speed, the optimiser 8×.) [Video](docs/media/15b-layout-and-crop.mp4) | ![Farm live](docs/media/02-farm-live.webp) **Go live.** The finished wizard stays beside the field in 3D. A live farm runs on real time, one second per second, with the real sun; this clip is from the sandbox, where the crop already stands. [Video](docs/media/02-farm-live.mp4) |
+| ![Sign in](docs/media/01-sign-in.webp) **Sign in.** Accounts with viewer / operator / admin roles; every action is written to the audit log with who did it. The demo account is Admin / @dm1n. (Loading the farm is 6× speed.) [Video](docs/media/01-sign-in.mp4) | ![Farm wizard](docs/media/15-farm-wizard.webp) **Draw a field.** The only step that uses a satellite map: outline the boundary (or import a GeoJSON / KML / Shapefile), name it, and the site analysis starts: satellite imagery for roads, buildings, trees and water; real elevations to confirm it is flat farmland; ten years of weather; the soil (a typical loam when the soil service is down). (2× speed.) [Video](docs/media/15-farm-wizard.mp4) |
+| ![Layout and crop](docs/media/15b-layout-and-crop.webp) **Lay it out, pick the crop.** The adaptive layout: crop beds, the lanes machines drive on (tramlines), the turning strip round the edge (headland) and a way round every obstacle, scored out of 100 before it goes live, shown straight away in 3D. Then every crop is simulated for a whole season on this soil and climate and ranked by yield, margin and risk. (2× speed, the optimiser 8×.) [Video](docs/media/15b-layout-and-crop.mp4) | ![Farm live](docs/media/02-farm-live.webp) **Go live.** The finished wizard stays beside the field in 3D. A live farm runs on real time, one second per second, with the real sun; this clip is from the sandbox, where the crop already stands. [Video](docs/media/02-farm-live.mp4) |
 
 **Running the farm**
 
 | | |
 |---|---|
-| ![Operations map](docs/media/03-operations-map.webp) **The map.** An RTS camera locked to the farm: drag, arrow keys or the screen edge to pan, wheel to zoom, never a horizon. Tilled beds with every row at the crop's real spacing, grass between them, wheel tracks on the lanes, the yard, the hedgerows, all moving in the wind. [Video](docs/media/03-operations-map.mp4) | ![RTS orders](docs/media/04-rts-orders.webp) **Give orders.** Click a unit, right-click the ground to send it there; shift+right-click lays waypoints, Patrol loops them. Ground robots only ever drive on the lanes. (2× speed.) [Video](docs/media/04-rts-orders.mp4) |
-| ![Task on a bed](docs/media/05-task-on-bed.webp) **A task on a bed.** Arm Sow, Fertilise, Weed, Spray or Harvest and drop it on a bed section; the dispatcher plans the on-track route and the work pass. [Video](docs/media/05-task-on-bed.mp4) | ![Keep-out zone](docs/media/06-keepout-zone.webp) **Keep-out zones.** Click the corners on the ground, Enter to close. Routes go round it, the robots refuse to enter it, and a slow zone caps their speed. Here the lane is blocked, so Gaia takes the next one and comes back to it on the far side. (The drive is 8× speed.) [Video](docs/media/06-keepout-zone.mp4) |
+| ![Operations map](docs/media/03-operations-map.webp) **The farm from above.** A camera like the one in a strategy game, locked to the farm: drag, arrow keys or the screen edge to pan, wheel to zoom, never a horizon. Tilled beds with every row at the crop's real spacing, grass between them, wheel tracks on the lanes, the yard, the hedgerows, all moving in the wind. [Video](docs/media/03-operations-map.mp4) | ![RTS orders](docs/media/04-rts-orders.webp) **Give orders.** Click a unit, right-click the ground to send it there; shift+right-click lays waypoints, Patrol loops them. Ground robots only ever drive on the lanes. (2× speed.) [Video](docs/media/04-rts-orders.mp4) |
+| ![Task on a bed](docs/media/05-task-on-bed.webp) **A task on a bed.** Arm Sow, Fertilise, Weed, Spray or Harvest and drop it on a bed section; the dispatcher plans the on-track route and the work pass. [Video](docs/media/05-task-on-bed.mp4) | ![Keep-out zone](docs/media/06-keepout-zone.webp) **Keep-out zones.** Click the corners on the ground, Enter to close. Routes go round it, the ground robots refuse to enter it (the drone may fly over), and a slow zone caps their speed. Here the lane is blocked, so Gaia takes the next one and comes back to it on the far side. (The drive is 8× speed.) [Video](docs/media/06-keepout-zone.mp4) |
 | ![Emergency stop](docs/media/07-estop.webp) **Emergency stop.** One button halts every robot and blocks dispatch until it is released. [Video](docs/media/07-estop.mp4) | ![Breakdown and tow](docs/media/11-chaos-recovery.webp) **When a robot breaks.** A jammed motor strands Gaia in the field. The dashboard asks the operator; on confirmation Atlas, the logistics vehicle, wakes up, drives the lanes to Gaia, hitches it and tows it to the repair station. (6× speed.) [Video](docs/media/11-chaos-recovery.mp4) |
 
 **Seeing what the robots see**
 
 | | |
 |---|---|
-| ![Cameras](docs/media/08-twin-cameras.webp) **Four cameras.** Map, top, a chase camera behind any unit, and the robot's own point of view. [Video](docs/media/08-twin-cameras.mp4) | ![LiDAR](docs/media/09-lidar.webp) **LiDAR.** The rover's scan around it, a bird's-eye panel, and every bed section, tree, building and robot detected as its own object. A real `PointCloud2` from a robot draws here in place of the simulated one. [Video](docs/media/09-lidar.mp4) |
-| ![Sensor view](docs/media/09b-sensor-view.webp) **Sensor view.** The farm as the robots' instruments measure it, with the world itself switched off: no ground, no crops, no buildings, only readings. Press **V** in any 3D view. [Video](docs/media/09b-sensor-view.mp4) | **Reading it.** *LiDAR*: points coloured by height, building up a map as the robot drives. *Radar*: diamonds ahead, red when closing and blue when moving away. *Proximity*: arcs round the body, green to red. *Motion*: heading, track and range rings. *Crop*: the plant-health (NDVI) readings where the drone took them. Each can be switched off, and the panel says whether a number comes from the robot or is simulated. |
+| ![Cameras](docs/media/08-twin-cameras.webp) **Four cameras.** Map, top, a chase camera behind any unit, and the robot's own point of view. [Video](docs/media/08-twin-cameras.mp4) | ![LiDAR](docs/media/09-lidar.webp) **LiDAR.** A laser scanner that measures the distance to everything around the robot. You see the rover's scan, a bird's-eye panel, and every bed section, tree, building and robot detected as its own object. When a real robot sends its own scans, they are drawn here in place of the simulated ones. [Video](docs/media/09-lidar.mp4) |
+| ![Sensor view](docs/media/09b-sensor-view.webp) **Sensor view.** The farm as the robots' instruments measure it, with the world itself switched off: no ground, no crops, no buildings, only readings. Press **V** on a live farm, and again to come back. [Video](docs/media/09b-sensor-view.mp4) | **Reading it.** *LiDAR*: points coloured by height, building up a map as the robot drives. *Radar*: diamonds ahead, red when closing and blue when moving away. *Proximity*: arcs round the body, green to red. *Motion*: heading, track and range rings. *Crop*: the plant-health (NDVI) readings where the drone took them. Each can be switched off, and the panel says whether a number comes from the robot or is simulated. |
 
 ![Operations: the fleet list beside the 3D farm](docs/media/hero-operations.jpg)
 
@@ -48,6 +49,10 @@ Most are filmed in the simulation sandbox, fast-forwarded until a crop stands in
 ![Following a rover between the beds](docs/media/hero-twin.jpg)
 
 *The chase camera behind Gaia, with the LiDAR panel.*
+
+![The same farm in the sensor view](docs/media/hero-sensor.jpg)
+
+*The sensor view: LiDAR points coloured by height, radar echoes as diamonds, and the readings on the right.*
 
 ![Maize, wheat, soybean and tomato](docs/media/crops.jpg)
 
@@ -67,8 +72,10 @@ and ripe tomato below.*
 
 ## How it works, in five steps
 
-1. **Draw the field.** Search for a place on the satellite map and draw the boundary. Any shape,
-   from 0.2 to 200 hectares.
+1. **Draw the field.** Find your land on the satellite map and draw the boundary. Any shape,
+   from 0.2 to 200 hectares. The first time, a welcome window lets you search for a place by name. If
+   there is already a farm, as in the demo, choose **+ New farm** in the list at the top of the **Farm**
+   view and drag the map to your land.
 2. **Read the land.** ARCADIA finds the roads, buildings, trees and water already there from the
    satellite image (classic image processing, no neural network), checks the real elevations so you
    know the field is flat farmland and not a housing estate, and fetches ten years of real weather
@@ -103,25 +110,46 @@ and the dashboard switches to it automatically.
 3. A browser tab opens on the dashboard (if it does not, open the **Ports** panel and click the globe
    next to *ARCADIA dashboard*). Sign in with **Admin** / **@dm1n**.
 4. You land on the **Farm** view with North Field already live. Press **3** (Operations) for the 3D
-   farm: drag or use the arrow keys to pan, the wheel to zoom, click a robot, right-click the ground
-   to send it there. **4** is the 3D twin with the camera and LiDAR controls, **V** shows only what the sensors measure, **2** the world model.
-5. The codespace stops after 30 minutes idle; reopen it from https://github.com/codespaces and the
+   farm: drag or use the arrow keys to pan, the wheel to zoom. Click Gaia, the seeder, in the list on
+   the left, then right-click the ground to send it there. Helios and Gaia start switched on; the other
+   robots are off, and two can be on at a time. The other keys are [below](#keys-worth-knowing).
+5. The live farm runs in real time, so at first you see bare soil. To see crops grow, press
+   **Simulation** in the bar at the top and choose the fastest speed, **1 d / 4 s** (a day every four
+   seconds). The crop is sown when its season comes round; a whole year takes about 25 minutes.
+   **Back to real-time** returns to the live farm, which the simulation never changes.
+6. The codespace stops after 30 minutes idle; reopen it from https://github.com/codespaces and the
    farm resumes where it was. To show it to someone else, make the port public (**Ports** panel →
    right-click the row → *Port visibility* → *Public*, or `gh codespace ports visibility 8080:public`)
-   and send the link; the sign-in stays on. The port goes back to private whenever the codespace
-   restarts.
+   and send the link. The sign-in stays on, but the demo login is published on this page and is an admin
+   account, so change its password first under **Alerts** → **Users**. The port goes back to private
+   whenever the codespace restarts.
 
-**On your own machine** (Docker; Linux, macOS, or Windows inside WSL 2; `--demo` also needs Python 3):
+**On your own machine** (Linux, macOS, or Windows inside WSL 2). You need Git, curl, Python 3 (for the
+demo farm) and Docker. On a Mac, install [Docker Desktop](https://docs.docker.com/get-docker/) and start
+it first. On Linux the script offers to install Docker for you; log out and in once afterwards, before
+using the `docker compose` commands below.
 
 ```bash
 git clone https://github.com/SHINO-01/ARCADIA.git && ARCADIA/setup.sh --demo
 ```
 
 then open the address it prints at the end (http://localhost:8080, or the next free port). Add `--full`
-on an Ubuntu 26.04 x86-64 desktop to install the physics simulator too (ROS 2 + Webots), and `--tunnel` for a free public https address.
+on an Ubuntu 26.04 x86-64 desktop to install the physics simulator too (ROS 2 + Webots), and `--tunnel`
+for a free public https address (change the demo password before you share it).
 
-Day to day, inside the `ARCADIA` folder: `docker compose up -d` starts it, `docker compose down` stops it, `make sim` starts the
-physics simulator. The full operator's guide is in [SETUP.md](SETUP.md).
+Day to day, inside the `ARCADIA` folder: `docker compose up -d` starts it, `docker compose down` stops it
+(after `--tunnel`, use `docker compose --profile tunnel down`, which also closes the public address), and
+`make sim` starts the physics simulator. The full operator's guide is in [SETUP.md](SETUP.md).
+
+### Keys worth knowing
+
+| Key | What it does |
+|---|---|
+| **1** to **6** | Farm, World, Operations, 3D Twin, Alerts, Analytics (2 to 6 need a live farm) |
+| **O**, **T**, **F**, **P** | In the 3D farm: map camera, from the top, following a robot, the robot's own view |
+| **V** | In the 3D view of a live farm: sensor view on and off |
+| **S**, **H** | In Operations: stop the selected robots, send them to their dock |
+| **Esc** | Cancel, or clear the selection |
 
 ## What is inside
 
@@ -133,7 +161,7 @@ physics simulator. The full operator's guide is in [SETUP.md](SETUP.md).
 | **Fleet** | Helios (scout drone), Gaia (seeder), Aegis (crop care), Ceres (harvester), Atlas (logistics and towing). Robots only ever drive on the lanes; harvest is the one pass down a bed. Two robots active at a time on a laptop. |
 | **Dashboard** | React. The satellite map for drawing the field, then the 3D farm for everything else: RTS-style unit control, keep-out and slow zones drawn on the ground, crops, trees, buildings, yard and robots generated in code, overview / top / follow / robot POV cameras with a simulated LiDAR, a sensor view that shows only what the robots measure, world model, alerts, analytics. |
 | **Field data** | Boundaries in from GeoJSON, KML/KMZ or zipped Shapefiles; the farm out as GeoJSON and the as-applied record as CSV. |
-| **Safety and identity** | Fleet emergency stop, keep-out zones that routing and the robots themselves respect, slow zones, an audit log of every action with who did it, and a sign-in with viewer / operator / admin roles (on by default; demo account Admin / @dm1n). |
+| **Safety and identity** | Fleet emergency stop, keep-out zones that routing and the ground robots themselves respect (the drone may fly over them), slow zones, an audit log of every action with who did it, and a sign-in with viewer / operator / admin roles (on by default; demo account Admin / @dm1n). |
 | **Simulators** | Webots + ROS 2 (physics, native) or the built-in headless twin (anywhere, including Codespaces). Same commands, telemetry and events for both. |
 | **Chaos engine** | Random motor jams, battery collapses, GPS glitches, network drops and bogging down in mud, to exercise the recovery procedures. |
 | **Backend** | FastAPI, Celery, Redis, PostgreSQL + TimescaleDB, Caddy, all in Docker Compose. |
@@ -157,7 +185,8 @@ wheel, read [docs/ENGINEERING.md](docs/ENGINEERING.md); its animated system diag
 * The 3D farm is drawn from code: plants, trees, buildings, robots, ground and sky are generated in the
   browser, with no model or texture files. The buildings outside the field stand where the satellite
   image shows them, but their looks are invented.
-* Sign-in is optional (`ARCADIA_AUTH_REQUIRED`). Without it, share a Codespace port as private.
+* The sign-in is on by default and can be turned off (`setup.sh --no-auth`). If you turn it off in a
+  Codespace, keep the port private: on a public port anyone with the link could control the farm.
 
 ## Credits
 

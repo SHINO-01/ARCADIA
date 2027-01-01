@@ -288,10 +288,11 @@ try {
       const g = await where(gaia)
       await page.evaluate((x, y) => window.__twin.rig.focusOn(x, y), g.x, g.y); await sleep(500)
       await glide(26, 3000)
-      await cam('f', 5000)
-      await track(helios, 100); await cam('p', 4500)
-    }, { max: 14, width: 760, budget: 5e6 })
-    await track(gaia, 300); await cam('f', 3000); await still('hero-twin')
+      await cam('f', 4000)
+      await track(helios, 100); await cam('p', 3500)
+      await track(gaia, 100); await cam('f', 1200); await key('v', 4500)            // and the same farm as its sensors measure it
+    }, { max: 19, width: 760, budget: 5e6 })
+    await key('v', 800); await track(gaia, 300); await cam('f', 3000); await still('hero-twin')
     onPatrol.delete(helios); await api('POST', `/fleet/${helios}/return-home`).catch(() => {}); await api('POST', `/fleet/${helios}/resume-auto`)
   }
 
@@ -422,6 +423,7 @@ try {
     await go(home.x, home.y); await sleep(12000)
   }
   if (want('09-lidar')) await record('09-lidar', async () => { await sleep(8000); await cam('p', 6000) }, { max: 15 })
+  if (want('09-lidar')) { await cam('f', 500); await key('v', 5000); await still('hero-sensor'); await key('v', 500) }
 
   // ---------------------------------------------------------------- 09b sensor view: the world goes dark, only readings stay
   if (want('09b-sensor-view')) {
