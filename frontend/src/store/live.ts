@@ -4,6 +4,8 @@
  * Altara canvas renderer at 60fps; only coarse state (status, battery) touches React.
  */
 import { create } from 'zustand'
+import { api } from '../lib/api'
+import { worldApi } from '../lib/world'
 import { useWorld } from './world'
 import type { BridgeStatus, DockReading, FeedEvent, Incident, Mission, Robot, TelemetryFrame, Zone } from '../lib/types'
 
@@ -56,6 +58,7 @@ function ingestTelemetry(f: TelemetryFrame) {
 
 interface LiveState {
   connected: boolean
+  lostAt: number | null              // when the live link dropped (null while connected)
   bridge: BridgeStatus | null
   fleet: Record<string, Robot>
   docks: Record<string, DockReading>
@@ -75,20 +78,23 @@ interface LiveState {
   setFleet: (robots: Robot[]) => void
   setIncidents: (i: Incident[]) => void
   setMissions: (m: Mission[]) => void
-  dismissModal: () => void
+  dismissModal: (id?: string) => void
   connect: () => () => void
 }
 
 let feedId = 0
+
+/** The new-incident card only while its incident still waits for somebody (it may be handled on another screen). */
+const stillOpen = (card: Incident | null, incidents: Incident[]) => (card && incidents.some((i) => i.id === card.id && i.state === 'open') ? card : null)
 let rateCount = 0
 
 export const useLive = create<LiveState>((set, get) => ({
-  connected: false, bridge: null, fleet: {}, docks: {}, energyHist: {}, incidents: [], pendingModal: null, missions: [], feed: [],
+  connected: false, lostAt: null, bridge: null, fleet: {}, docks: {}, energyHist: {}, incidents: [], pendingModal: null, missions: [], feed: [],
   dispatchPaused: false, chaosFlash: null, cellVersion: 0, fieldVersion: 0, estop: false, zones: [], auditTick: 0, telemetryRate: 0,
   setFleet: (robots) => set({ fleet: Object.fromEntries(robots.map((r) => [r.id, { ...get().fleet[r.id], ...r }])) }),
   setIncidents: (incidents) => set({ incidents }),
   setMissions: (missions) => set({ missions }),
-  dismissModal: () => set({ pendingModal: null }),
+  dismissModal: (id) => set((s) => (!id || s.pendingModal?.id === id ? { pendingModal: null } : s)),
   connect: () => {
     let ws: WebSocket | null = null
     let closed = false
@@ -98,11 +104,21 @@ export const useLive = create<LiveState>((set, get) => ({
     const pushFeed = (e: Omit<FeedEvent, 'id' | 't'>) =>
       set((s) => ({ feed: [{ id: ++feedId, t: Date.now(), ...e }, ...s.feed].slice(0, 120) }))
 
+    const refetchField = () => worldApi.fieldState().then((s) => { for (const [id, v] of Object.entries(s)) { fieldVisuals.set(id, v); fieldDirty.add(id) } }).catch(() => {})
     const open = () => {
       const proto = location.protocol === 'https:' ? 'wss' : 'ws'
       ws = new WebSocket(`${proto}://${location.host}/ws/telemetry`)
-      ws.onopen = () => { set({ connected: true }); retry = 1000 }
-      ws.onclose = () => { set({ connected: false }); if (!closed) setTimeout(open, (retry = Math.min(retry * 1.6, 10000))) }
+      ws.onopen = () => {
+        if (get().lostAt) refetchField()                    // bed updates are sent as changes only: catch up on what was missed
+        set({ connected: true, lostAt: null }); retry = 1000
+      }
+      ws.onclose = (ev) => {
+        set((s) => ({ connected: false, lostAt: s.lostAt ?? Date.now() }))
+        const again = () => { if (!closed) setTimeout(open, (retry = Math.min(retry * 1.6, 10000))) }
+        if (ev.code !== 4401) return again()
+        // the session this socket was opened with has ended; after a password change the browser holds a new one
+        api.session().then((s) => { if (s.user || !s.auth_required) again(); else { closed = true; window.dispatchEvent(new Event('arcadia:unauthorised')) } }).catch(again)
+      }
       ws.onerror = () => ws?.close()
       ws.onmessage = (ev) => {
         const m = JSON.parse(ev.data)
@@ -110,14 +126,17 @@ export const useLive = create<LiveState>((set, get) => ({
           case 'telemetry': rateCount++; ingestTelemetry(m as TelemetryFrame); break
           case 'snapshot': {
             const fleet = m.fleet as Record<string, Robot>
-            set({ fleet, bridge: m.bridge, dispatchPaused: !!m.dispatch_paused, estop: !!m.estop,
+            set({ pendingModal: stillOpen(get().pendingModal, (m.incidents as Incident[]) ?? []), fleet, bridge: m.bridge, dispatchPaused: !!m.dispatch_paused, estop: !!m.estop, zones: (m.zones as Zone[]) ?? get().zones,
+              // unresolved incidents as they are now; resolved ones already listed stay
+              incidents: [...((m.incidents as Incident[]) ?? []), ...get().incidents.filter((i) => i.state === 'resolved')],
               docks: Object.fromEntries((m.energy as DockReading[]).map((d) => [d.slug, d])) })
             break
           }
           case 'fleet': set((s) => ({ fleet: { ...s.fleet, [m.robot.id]: { ...s.fleet[m.robot.id], ...m.robot } } })); break
           case 'fleet_reset': {
-            liveRegistry.clear(); sectionOverrides.clear()
-            set({ fleet: Object.fromEntries((m.robots as Robot[]).map((r) => [r.id, r])), feed: [], cellVersion: ++cellVersion })
+            liveRegistry.clear(); sectionOverrides.clear(); fieldVisuals.clear(); fieldDirty.clear()      // bed ids repeat from farm to farm
+            set({ fleet: Object.fromEntries((m.robots as Robot[]).map((r) => [r.id, r])), feed: [], pendingModal: null, cellVersion: ++cellVersion })
+            refetchField()
             break
           }
           case 'bridge': set({ bridge: m }); break
@@ -195,13 +214,16 @@ export const useLive = create<LiveState>((set, get) => ({
                 recovery_mission_id: m.recovery_mission_id ?? null, requires_tow: !!m.requires_tow, created_at: new Date().toISOString(),
                 acknowledged_at: null, resolved_at: null }
               if (idx >= 0) incidents[idx] = inc; else incidents.unshift(inc)
-              const pendingModal = idx < 0 && inc.state === 'open' ? inc : s.pendingModal
+              const pendingModal = idx < 0 && inc.state === 'open' ? inc : stillOpen(s.pendingModal, incidents)
               return { incidents, pendingModal }
             })
             if (m.state === 'open' || !m.state) pushFeed({ kind: 'incident', robot_id: m.robot_id, severity: 'ERROR', payload: { title: m.title, kind: m.kind } })
             break
           }
-          case 'incident_resolved': set((s) => ({ incidents: s.incidents.map((i) => i.robot_id === m.robot_id && i.state !== 'resolved' ? { ...i, state: 'resolved', resolved_at: new Date().toISOString() } : i) })); break
+          case 'incident_resolved': set((s) => {      // without a robot id: the simulation restarted, all of them are closed
+            const incidents = s.incidents.map((i) => (!m.robot_id || i.robot_id === m.robot_id) && i.state !== 'resolved' ? { ...i, state: 'resolved', resolved_at: new Date().toISOString() } : i)
+            return { incidents, pendingModal: stillOpen(s.pendingModal, incidents) }
+          }); break
           case 'chaos': set({ chaosFlash: { robot_id: m.robot_id, fault: m.fault, t: Date.now() } }); pushFeed({ kind: 'chaos_injected', robot_id: m.robot_id, severity: 'WARN', payload: { fault: m.fault, ...m.params } }); break
           default: break
         }

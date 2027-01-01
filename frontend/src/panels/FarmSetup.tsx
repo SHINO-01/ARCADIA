@@ -15,7 +15,7 @@ type Drawn = { feature: GeoJSON.Feature<GeoJSON.Polygon>; areaM2: number } | nul
 const DEFAULT_PARAMS: PlanParams = { bed_width: 6, lane_width: 2.4, headland_width: 10, section_length: 40, alley_spacing: 0, orientation: 'auto', shuffle_crops: false, k_docks: null }
 
 export function FarmSetup({ drawn, onStartDraw, onClearDraw, onImported }: { drawn: Drawn; onStartDraw: () => void; onClearDraw: () => void; onImported: (feature: GeoJSON.Feature<GeoJSON.Polygon>, areaM2: number) => void }) {
-  const { farms, farm, setFarms, setFarm, setMode, setView, notify, overlays, setOverlays } = useUI()
+  const { farms, farmsLoaded, farm, setFarms, setFarm, setMode, setView, notify, overlays, setOverlays } = useUI()
   const [name, setName] = useState('North Field')
   const [busy, setBusy] = useState<string | null>(null)
   const [fetched, setFetched] = useState<{ farmId: string; data: Analysis } | null>(null)
@@ -29,7 +29,7 @@ export function FarmSetup({ drawn, onStartDraw, onClearDraw, onImported }: { dra
       if (active) { setFarm(active); setMode('plan') }
       if (!fs.length) useUI.getState().setOnboarding(true)
     }
-  }).catch(() => {})
+  }).catch(() => { if (!useUI.getState().farmsLoaded) useUI.setState({ farmsLoaded: true }) })
   useEffect(() => { refreshFarms(true) }, []) // eslint-disable-line react-hooks/exhaustive-deps
   const analysis = farm && fetched?.farmId === farm.id ? fetched.data : null
   useEffect(() => {
@@ -47,7 +47,7 @@ export function FarmSetup({ drawn, onStartDraw, onClearDraw, onImported }: { dra
   }
   const status = live ?? analysis?.status ?? null
   const analysing = !!status && !status.done
-  const step = !farm ? 1 : !analysis?.analysed || analysing ? 2 : !farm.plan ? 3 : !farm.crop_plan ? 4 : farm.status === 'active' ? 6 : 5
+  const step = !farm ? 1 : (analysis ? !analysis.analysed : !farm.plan) || analysing ? 2 : !farm.plan ? 3 : !farm.crop_plan ? 4 : farm.status === 'active' ? 6 : 5
   const isOpen = (n: number) => open === n || (open === null && step === n)
 
   const fileRef = useRef<HTMLInputElement>(null)
@@ -86,7 +86,8 @@ export function FarmSetup({ drawn, onStartDraw, onClearDraw, onImported }: { dra
           <button className="btn btn-ghost px-2" title="Fresh session (delete everything)" aria-label="Fresh session" onClick={reset}><RefreshCw size={13} /></button>
         </div>
       </header>
-      <div className="scroll min-h-0 flex-1 space-y-1 overflow-auto p-3">
+      {!farmsLoaded && <p className="flex items-center gap-2 p-4 text-xs text-fg-3"><Loader2 size={13} className="animate-spin" />Loading your farms…</p>}
+      <div className={clsx('scroll min-h-0 flex-1 space-y-1 overflow-auto p-3', !farmsLoaded && 'hidden')}>
         <Step n={1} title="Field boundary" icon={<Pencil size={14} />} step={step} open={isOpen(1)} onToggle={() => setOpen(isOpen(1) ? -1 : 1)}
           summary={farm ? `${farm.name} · ${fmt.ha(farm.area_m2)}` : undefined}>
           {!farm ? (<div className="space-y-2.5">

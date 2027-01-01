@@ -60,6 +60,8 @@ async def handle_event(evt: SimEvent, farm_id: str | None) -> None:
             await fleet.update_robot(evt.payload.get("target", ""), status="towed")
         elif kind == "tow_complete":
             await _tow_complete(evt)
+        elif kind == "tow_released":     # the tow was cut short: the unit stands where the winch let go
+            await fleet.update_robot(evt.payload.get("target", ""), status="stranded")
         elif kind == "charging_started":
             await fleet.update_robot(evt.robot_id or "", status="charging")
         elif kind == "charged":
@@ -107,27 +109,42 @@ async def _robot_online(evt: SimEvent) -> None:
 async def _mission_status(evt: SimEvent, status: str) -> None:
     if not evt.mission_id:
         return
-    values: dict = {"status": status}
+    # the simulators end an order the operator replaced or stopped as failed, reason "cancelled"
+    outcome = "cancelled" if status == "failed" and (evt.payload or {}).get("reason") == "cancelled" else status
+    values: dict = {"status": outcome}
     if status == "running":
         values["dispatched_at"] = _now()
     if status in ("done", "failed"):
         values["completed_at"] = _now()
         values["result"] = evt.payload or {}
     async with session_scope() as s:
-        await s.execute(update(Mission).where(Mission.id == evt.mission_id).values(**values))
+        # the robot first, then its mission: the order everybody else locks them in
+        await s.execute(select(Robot.id).where(Robot.id == evt.robot_id).with_for_update())
+        m = await s.get(Mission, evt.mission_id, with_for_update=True)      # None: a robot's own trip to its dock
+        withdrawn = m is not None and m.status == "cancelled"
+        if withdrawn and status == "failed":
+            outcome = values["status"] = "cancelled"
+            values["result"] = m.result or values["result"]      # why it was withdrawn, not the robot's answer to that
+        if m is not None and not (withdrawn and status == "running"):
+            for k, v in values.items():
+                setattr(m, k, v)
         if status in ("done", "failed") and evt.robot_id:
             await s.execute(update(Robot).where(Robot.id == evt.robot_id).values(current_mission_id=None))
+    if withdrawn and status == "running":      # the order crossed with the operator's cancel: the cancel counts
+        await fleet.send_command(Command(kind="cancel", robot_id=evt.robot_id, payload={"mission_id": evt.mission_id}))
+        return
     if evt.robot_id:
         if status in ("done", "failed"):
             robot = await fleet.get_robot(evt.robot_id) or {}
             new_status = "idle" if robot.get("status") in (None, "active", "returning", "towing") else robot.get("status")
             await fleet.update_robot(evt.robot_id, current_mission_id=None, status=new_status)
-            # A finished tow -> power the Logistics AGV back down to respect the active-robot cap.
-            if evt.payload.get("kind") == "tow" and robot.get("type") == "logistics_agv":
+            # A finished tow -> power the Logistics AGV back down to respect the active-robot cap. Not while it has
+            # another order (a second tow, an operator's), and not after a tow that was cut short out in the field.
+            if status == "done" and evt.payload.get("kind") == "tow" and robot.get("type") == "logistics_agv" and not await _has_orders(evt.robot_id):
                 await fleet.send_command(Command(kind="set_active", robot_id=evt.robot_id, payload={"active": False}))
         else:
             await fleet.update_robot(evt.robot_id, current_mission_id=evt.mission_id, status="active")
-    await fleet.publish_dashboard({"t": "mission", "id": evt.mission_id, "status": status, "robot_id": evt.robot_id,
+    await fleet.publish_dashboard({"t": "mission", "id": evt.mission_id, "status": outcome, "robot_id": evt.robot_id,
                                    "result": evt.payload})
 
 
@@ -135,7 +152,8 @@ async def _fault_detected(evt: SimEvent, farm_id: str | None) -> None:
     if not evt.robot_id:
         return
     fault = evt.payload.get("fault", "unknown")
-    requires_tow = fault in TOW_REQUIRED
+    requires_tow = bool(evt.payload.get("requires_tow", fault in TOW_REQUIRED))    # a real robot's adapter says so itself
+    stops = requires_tow or fault == "geofence"     # other faults degrade the robot, but its mission carries on
     async with session_scope() as s:
         existing = await s.execute(
             select(Incident).where(Incident.robot_id == evt.robot_id, Incident.kind == fault,
@@ -153,14 +171,14 @@ async def _fault_detected(evt: SimEvent, farm_id: str | None) -> None:
         inc_id = inc.id
         await s.execute(update(Robot).where(Robot.id == evt.robot_id).values(
             status="stranded" if requires_tow else "fault", fault=evt.payload,
-            current_mission_id=None if requires_tow else Robot.current_mission_id))
-        if evt.mission_id and requires_tow:  # soft faults degrade the robot but the mission carries on
+            current_mission_id=None if stops else Robot.current_mission_id))
+        if evt.mission_id and stops:
             await s.execute(update(Mission).where(Mission.id == evt.mission_id, Mission.status.in_(("dispatched", "running")))
                             .values(status="failed", completed_at=_now(), result={"reason": fault}))
     if requires_tow:
         await fleet.update_robot(evt.robot_id, status="stranded", fault=evt.payload, current_mission_id=None)
     else:
-        await fleet.update_robot(evt.robot_id, status="fault", fault=evt.payload)
+        await fleet.update_robot(evt.robot_id, status="fault", fault=evt.payload, **({"current_mission_id": None} if stops else {}))
     await fleet.publish_dashboard({"t": "incident", "id": inc_id, "robot_id": evt.robot_id, "kind": fault,
                                    "requires_tow": requires_tow, "state": "open", "title": FAULT_TITLES.get(fault, fault),
                                    "detail": evt.payload})
@@ -176,6 +194,12 @@ async def _fault_cleared(evt: SimEvent) -> None:
                         .values(state="resolved", resolved_at=_now()))
     await fleet.update_robot(evt.robot_id, status="idle", fault=None)
     await fleet.publish_dashboard({"t": "incident_resolved", "robot_id": evt.robot_id})
+
+
+async def _has_orders(robot_id: str) -> bool:
+    async with session_scope() as s:
+        return (await s.execute(select(Mission.id).where(Mission.robot_id == robot_id,
+                                                         Mission.status.in_(("queued", "dispatched", "running"))))).first() is not None
 
 
 async def _tow_complete(evt: SimEvent) -> None:

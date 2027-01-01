@@ -1,12 +1,17 @@
 import { useLive } from '../store/live'
 import { Panel } from '../components/ui'
 import { fmt } from '../lib/format'
+import type { FeedEvent } from '../lib/types'
 
 const ICON: Record<string, string> = {
-  mission_started: '▶', mission_complete: '✔', mission_failed: '✖', seeded: '🌱', weeded: '✂', harvested: '🧺', fault_detected: '⚠', fault_cleared: '🔧',
+  mission_started: '▶', mission_complete: '✔', mission_failed: '✖', mission_cancelled: '⊘', seeded: '🌱', weeded: '✂', harvested: '🧺', fault_detected: '⚠', fault_cleared: '🔧',
   tow_attached: '🪝', tow_complete: '🏁', charging_started: '🔌', charged: '🔋', world_loaded: '🌍', incident: '🚨', chaos_injected: '💥', robot_power: '⏻',
 }
 const COLOR: Record<string, string> = { ERROR: 'text-alert', WARN: 'text-sun', INFO: 'text-fg-2' }
+
+/** The simulators end a mission the operator replaced or stopped as failed, reason "cancelled": say so. */
+// eslint-disable-next-line react-refresh/only-export-components
+export const eventKind = (e: FeedEvent) => (e.kind === 'mission_failed' && e.payload?.reason === 'cancelled' ? 'mission_cancelled' : e.kind)
 
 export function FeedPanel() {
   const feed = useLive((s) => s.feed)
@@ -16,9 +21,9 @@ export function FeedPanel() {
       <ul className="divide-y divide-line/60">
         {feed.map((e) => (
           <li key={e.id} className={`flex items-start gap-2 px-3 py-1.5 text-[11px] ${COLOR[e.severity] ?? 'text-fg-2'}`}>
-            <span className="w-4 text-center">{ICON[e.kind] ?? '•'}</span>
+            <span className="w-4 text-center">{ICON[eventKind(e)] ?? '•'}</span>
             <span className="mono text-fg-3">{fmt.time(e.t / 1000)}</span>
-            <span className="font-medium">{e.kind}</span>
+            <span className="font-medium">{eventKind(e)}</span>
             {e.robot_id && <span className="mono text-fg-3">{e.robot_id}</span>}
             <span className="mono truncate text-fg-3">{summarize(e.payload, e.section)}</span>
           </li>

@@ -3,7 +3,7 @@ import type { ReactNode } from 'react'
 
 export function Panel({ title, right, children, className, bodyClass }: { title?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; bodyClass?: string }) {
   return (
-    <section className={clsx('panel flex min-h-0 flex-col', className)}>
+    <section className={clsx('panel flex max-h-full min-h-0 flex-col', className)}>
       {title && (
         <header className="flex items-center justify-between border-b border-line px-3 py-2">
           <h2 className="text-[11px] font-semibold uppercase tracking-[0.12em] text-fg-2">{title}</h2>
@@ -55,7 +55,7 @@ export function Spark({ data, color = '#7ce38b', h = 28, w = 120, max }: { data:
 /** Card with a quiet heading row (icon + title + optional right slot). */
 export function Card({ title, icon, right, children, className, bodyClass }: { title?: ReactNode; icon?: ReactNode; right?: ReactNode; children: ReactNode; className?: string; bodyClass?: string }) {
   return (
-    <section className={clsx('panel flex min-h-0 flex-col', className)}>
+    <section className={clsx('panel flex max-h-full min-h-0 flex-col', className)}>
       {title && (
         <header className="flex items-center gap-2 px-4 pt-3">
           {icon && <span className="text-fg-3">{icon}</span>}

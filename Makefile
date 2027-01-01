@@ -2,7 +2,9 @@
 SHELL := /bin/bash
 ROS_DISTRO ?= lyrical
 WS := robotics/ros2_ws
-API_URL ?= http://localhost:8080/api
+# the dashboard port of this install (setup.sh picks another one when 8080 is taken)
+PORT := $(or $(shell sed -n 's/^HTTP_PORT=//p' .env 2>/dev/null | tail -1),8080)
+API_URL ?= http://localhost:$(PORT)/api
 export WEBOTS_HOME ?= $(HOME)/opt/webots
 export CYCLONEDDS_URI ?= file://$(CURDIR)/robotics/config/cyclonedds.xml
 
@@ -14,7 +16,7 @@ help:
 
 up: ## Start the containerised web stack (Caddy, API, Celery, React, Postgres, Redis)
 	docker compose up -d --build
-	@echo "Dashboard: http://localhost:$${HTTP_PORT:-8080}   API docs: http://localhost:$${HTTP_PORT:-8080}/api/docs"
+	@echo "Dashboard: http://localhost:$(PORT)   API docs: http://localhost:$(PORT)/api/docs"
 
 down: ## Stop the web stack
 	docker compose down
@@ -26,8 +28,7 @@ ps: ## Show container status
 	docker compose ps
 
 backend-dev: ## Run the API natively against the compose Postgres/Redis (hot reload)
-	cd backend && ARCADIA_ROSBRIDGE_URL=ws://localhost:9090 .venv/bin/alembic upgrade head && \
-	ARCADIA_ROSBRIDGE_URL=ws://localhost:9090 .venv/bin/uvicorn app.main:app --reload --port 8000
+	scripts/dev_backend.sh foreground
 
 backend-test: ## Run backend unit tests
 	cd backend && .venv/bin/python -m pytest -q
@@ -60,7 +61,7 @@ sim-agent-logs: ## Follow the sim agent and simulation log
 	scripts/sim_agent.sh logs
 
 seed-demo: ## Create, plan and activate a demo farm through the API
-	python3 scripts/seed_demo.py
+	ARCADIA_API=$(API_URL) python3 scripts/seed_demo.py
 
 clean: ## Remove build artefacts
 	rm -rf $(WS)/build $(WS)/install $(WS)/log frontend/dist

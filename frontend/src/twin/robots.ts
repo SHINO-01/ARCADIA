@@ -1,10 +1,9 @@
-/** Robot bodies for the 3D twin: the Poly Pizza model for each robot type (a primitive stand-in
- * only while the model loads or if it is missing), a status ring, and the POV camera placement. */
+/** Robot bodies for the 3D twin: the generated machine of each type (gen/machines.ts), the status halo on
+ * the ground, the pole and name tag that keep a unit findable on the map, and the POV camera placement. */
 import * as THREE from 'three'
 import { ROBOT_COLOR, STATUS_COLOR } from '../lib/types'
-import { loadModel } from './models'
-
-export { loadModel } from './models'
+import { createMachine, type Machine } from './gen/machines'
+import { noHit, proxyBox } from './gen/mesh'
 
 export interface RobotBody {
   group: THREE.Group
@@ -12,6 +11,7 @@ export interface RobotBody {
   marker: THREE.Group                                 // pole + name tag, scaled with camera distance so the unit is always findable on the map
   spinners: THREE.Object3D[]
   camera: { offset: THREE.Vector3; pitch: number }   // POV camera: offset in the robot frame, pitch down (rad)
+  machine: Machine
 }
 
 function nameTag(text: string, colour: string): THREE.Sprite {
@@ -24,83 +24,44 @@ function nameTag(text: string, colour: string): THREE.Sprite {
   const tex = new THREE.CanvasTexture(c); tex.colorSpace = THREE.SRGBColorSpace
   const s = new THREE.Sprite(new THREE.SpriteMaterial({ map: tex, depthTest: false, transparent: true }))
   s.scale.set(2.2, 0.55, 1); s.renderOrder = 20
-  s.raycast = () => {}                                 // never picked (by the LiDAR or a click): a sprite raycast needs a camera
+  s.raycast = noHit                                    // never picked (by the LiDAR or a click): a sprite raycast needs a camera
   return s
 }
 
-const lam = (color: THREE.ColorRepresentation) => new THREE.MeshLambertMaterial({ color })
-
-function wheel(x: number, y: number, r = 0.22, w = 0.18): THREE.Mesh {
-  const m = new THREE.Mesh(new THREE.CylinderGeometry(r, r, w, 12), lam(0x1a1d1f))
-  m.position.set(x, y, r)
-  return m
-}
+/** The halo: a thin crisp line with a soft falloff on both sides, one unit in radius. Shared by all robots. */
+const HALO = (() => {
+  const seg = 72, bands = [[0.88, 0], [0.972, 0.2], [0.98, 1], [1.02, 1], [1.028, 0.2], [1.12, 0]] as const
+  const pos: number[] = [], col: number[] = [], idx: number[] = []
+  bands.forEach(([r, a], j) => {
+    for (let i = 0; i <= seg; i++) {
+      const t = (i / seg) * Math.PI * 2
+      pos.push(r * Math.cos(t), r * Math.sin(t), 0); col.push(1, 1, 1, a)
+      if (i && j) { const b = j * (seg + 1) + i, p = b - seg - 1; idx.push(p - 1, b - 1, b, p - 1, b, p) }
+    }
+  })
+  const g = new THREE.BufferGeometry()
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute('color', new THREE.Float32BufferAttribute(col, 4)); g.setIndex(idx)
+  g.userData.shared = true
+  return g
+})()
 
 export function createRobot(type: string): RobotBody {
-  const group = new THREE.Group()
-  const color = new THREE.Color(ROBOT_COLOR[type] ?? '#ffffff')
-  const spinners: THREE.Object3D[] = []
-  let camera = { offset: new THREE.Vector3(0.6, 0, 1.2), pitch: -0.15 }
-  if (type === 'scout_uav') {
-    const body = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.5, 0.14), lam(color))
-    group.add(body)
-    const nose = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.12, 0.08), lam(0x101418)); nose.position.set(0.3, 0, -0.02); group.add(nose)
-    for (const [sx, sy] of [[1, 1], [1, -1], [-1, 1], [-1, -1]]) {
-      const arm = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.06, 0.04), lam(0x2a2f33))
-      arm.rotation.z = Math.atan2(sy, sx); arm.position.set(sx * 0.2, sy * 0.2, 0)
-      const rotor = new THREE.Mesh(new THREE.CylinderGeometry(0.2, 0.2, 0.015, 10), new THREE.MeshLambertMaterial({ color: 0xdde3e6, transparent: true, opacity: 0.55 }))
-      rotor.rotation.x = Math.PI / 2; rotor.position.set(sx * 0.4, sy * 0.4, 0.06)
-      spinners.push(rotor)
-      group.add(arm, rotor)
-    }
-    camera = { offset: new THREE.Vector3(0.3, 0, -0.08), pitch: -0.75 }
-  } else if (type === 'logistics_agv') {
-    const hull = new THREE.Mesh(new THREE.BoxGeometry(2.0, 1.1, 0.5), lam(color)); hull.position.z = 0.5; group.add(hull)
-    for (const sy of [-0.62, 0.62]) { const tr = new THREE.Mesh(new THREE.BoxGeometry(2.1, 0.26, 0.34), lam(0x1a1d1f)); tr.position.set(0, sy, 0.17); group.add(tr) }
-    const post = new THREE.Mesh(new THREE.BoxGeometry(0.16, 0.16, 1.1), lam(0x3a3f44)); post.position.set(-0.6, 0, 1.3)
-    const boom = new THREE.Mesh(new THREE.BoxGeometry(1.2, 0.12, 0.12), lam(0x3a3f44)); boom.position.set(-1.1, 0, 1.8)
-    group.add(post, boom)
-    camera = { offset: new THREE.Vector3(1.3, 0, 1.4), pitch: -0.22 }
-  } else {
-    const wide = type === 'harvester_ugv'
-    const chassis = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.8, 0.4), lam(color)); chassis.position.z = 0.42; group.add(chassis)
-    const cab = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.6, 0.34), lam(0x1b2126)); cab.position.set(0.25, 0, 0.79); group.add(cab)
-    group.add(wheel(0.45, 0.48), wheel(0.45, -0.48), wheel(-0.45, 0.48), wheel(-0.45, -0.48))
-    if (wide) { const header = new THREE.Mesh(new THREE.BoxGeometry(0.3, 1.6, 0.3), lam(0xb24a3a)); header.position.set(0.85, 0, 0.3); group.add(header) }
-    else if (type === 'seeder_ugv') { const drill = new THREE.Mesh(new THREE.BoxGeometry(0.25, 1.2, 0.25), lam(0x3a3f44)); drill.position.set(-0.8, 0, 0.35); group.add(drill) }
-    else { const boom = new THREE.Mesh(new THREE.BoxGeometry(0.12, 1.5, 0.08), lam(0x3a3f44)); boom.position.set(0.75, 0, 0.5); group.add(boom) }
-    camera = { offset: new THREE.Vector3(1.0, 0, 1.35), pitch: -0.22 }
-  }
-  const ring = new THREE.Mesh(new THREE.RingGeometry(0.9, 1.1, 24), new THREE.MeshBasicMaterial({ color: STATUS_COLOR.idle, transparent: true, opacity: 0.8, side: THREE.DoubleSide, depthTest: false }))
-  ring.position.z = 0.03; ring.renderOrder = 19
-  const procedural = [...group.children]
-  procedural.forEach((o) => { o.visible = false })
-  group.add(ring)
+  const group = new THREE.Group(), color = new THREE.Color(ROBOT_COLOR[type] ?? '#ffffff'), machine = createMachine(type)
   group.userData.type = type
+  group.add(machine.root, proxyBox(machine.size, machine.centre, 'robot'))
+  const ring = new THREE.Mesh(HALO, new THREE.MeshBasicMaterial({ color: STATUS_COLOR.idle, vertexColors: true, transparent: true, opacity: 0.8, depthTest: false, depthWrite: false }))
+  ring.position.z = 0.03; ring.renderOrder = 19; ring.raycast = noHit; ring.scale.setScalar(machine.halo)
+  group.add(ring)
   const marker = new THREE.Group()
   const pole = new THREE.Mesh(new THREE.CylinderGeometry(0.05, 0.05, 1, 6), new THREE.MeshBasicMaterial({ color, depthTest: false, transparent: true, opacity: 0.9 }))
   pole.rotation.x = Math.PI / 2; pole.position.z = 0.5; pole.renderOrder = 19
-  pole.raycast = () => {}
+  pole.raycast = noHit
   const tag = nameTag(type === 'scout_uav' ? 'UAV' : type === 'logistics_agv' ? 'AGV' : 'UGV', `#${color.getHexString()}`)
   tag.position.z = 1.4
   marker.add(pole, tag)
   marker.userData.tag = tag
   group.add(marker)
-  const body: RobotBody = { group, ring, marker, spinners, camera }
-  loadModel(type).then((model) => {
-    if (!model) { procedural.forEach((o) => { o.visible = true }); return }
-    body.spinners.length = 0
-    // a team-colour livery: the model's own materials lifted and tinted towards the unit colour (own copies per robot)
-    model.traverse((o) => {
-      const m = o as THREE.Mesh
-      if (!m.isMesh) return
-      const mats = Array.isArray(m.material) ? m.material : [m.material]
-      const tinted = mats.map((mat) => { const c = (mat as THREE.MeshStandardMaterial).clone(); if (c.color) { c.color.lerp(color, 0.35); c.color.offsetHSL(0, 0, 0.08) } return c })
-      m.material = Array.isArray(m.material) ? tinted : tinted[0]
-    })
-    group.add(model)
-  })
-  return body
+  return { group, ring, marker, spinners: machine.spinners, camera: { offset: new THREE.Vector3(...machine.camera.offset), pitch: machine.camera.pitch }, machine }
 }
 
 /** Set the robot's display name on its map tag (once the fleet roster is known). */
@@ -116,15 +77,60 @@ export function setRobotName(body: RobotBody, name: string) {
 
 /** `camDist`: camera distance to the robot; the ring and marker scale with it so a 1.5 m robot stays findable from 300 m. */
 export function animateRobot(body: RobotBody, dt: number, speed: number, airborne: boolean, status: string, now: number, selected: boolean, camDist = 20) {
-  const spin = body.group.userData.type === 'scout_uav' ? (airborne || speed > 0.05 ? 40 : 0) : speed * 4
-  for (const s of body.spinners) s.rotation.y += spin * dt
+  body.machine.animate(dt, speed, airborne, status, now)
   const mat = body.ring.material as THREE.MeshBasicMaterial
   mat.color.set(STATUS_COLOR[status] ?? '#a3b8aa')
   const pulse = status === 'stranded' || status === 'fault' ? 1 + 0.2 * Math.sin(now / 160) : 1
   const k = Math.max(1, camDist / 28)                 // screen-constant beyond ~28 m; a thin halo up close
-  body.ring.scale.setScalar(pulse * (selected ? 1.15 : 1) * (camDist < 25 ? 0.85 : 0.6 + 0.4 * k))
-  mat.opacity = camDist < 25 ? 0.45 : selected ? 1 : 0.75
+  body.ring.scale.setScalar(pulse * (selected ? 1.15 : 1) * Math.max(body.machine.halo, 0.6 + 0.4 * k))
+  const near = camDist < 25
+  mat.depthTest = near                                // up close the halo lies on the ground around the machine; from afar it shows through crops
+  mat.opacity = near ? 0.7 : selected ? 1 : 0.85
   body.marker.visible = camDist > 18                  // close up the model speaks for itself
   body.marker.scale.setScalar(k * 1.1)
-  body.marker.position.z = airborne ? 0 : 0.2
+  body.marker.position.z = body.machine.size[2] * 0.87   // the pole starts at the machine's top, so it never hides the machine
+}
+
+/** Keep the name tags of robots standing together readable: a tag that would cover a lower one moves up, on screen. */
+export function spreadTags(bodies: Iterable<RobotBody>, camera: THREE.PerspectiveCamera) {
+  const tan = Math.tan((camera.fov * Math.PI) / 360), placed: { x: number; y: number; w: number; h: number }[] = []
+  const tags = [...bodies].filter((b) => b.marker.visible).map((b) => {
+    const tag = b.marker.userData.tag as THREE.Sprite, p = tag.getWorldPosition(_tag), d = Math.max(1, p.distanceTo(camera.position)), k = b.marker.scale.x
+    p.project(camera)
+    return { tag, x: p.x, y: p.y, front: p.z < 1, w: (2.2 * k) / (d * tan * camera.aspect), h: (0.55 * k) / (d * tan) }
+  }).sort((a, b) => a.y - b.y)
+  for (const t of tags) {
+    let y = t.y
+    if (t.front) for (const o of placed) if (Math.abs(o.x - t.x) < (o.w + t.w) / 2 && y < o.y + (o.h + t.h) / 2) y = Math.max(y, o.y + (o.h + t.h) / 2)
+    t.tag.center.y = 0.5 - (y - t.y) / t.h
+    if (t.front) { placed.push({ ...t, y }); placed.sort((a, b) => a.y - b.y) }
+  }
+}
+const _tag = new THREE.Vector3()
+
+const TYPES = ['scout_uav', 'seeder_ugv', 'cropcare_ugv', 'harvester_ugv', 'logistics_agv']
+/** A working robot for the model lab; `camDist` as in the twin (the tag shows from afar only). */
+function labRobot(type: string, camDist = 6, status = 'active'): THREE.Group {
+  const body = createRobot(type), up = type === 'scout_uav' && status === 'active'
+  if (camDist < 18) body.group.remove(body.marker)     // hidden there, and it would only widen the framing
+  if (up) body.group.position.z = 0.8
+  body.group.userData.tick = (dt: number, t: number) => animateRobot(body, dt, status === 'active' ? 0.6 : 0, up, status, t * 1000, false, camDist)
+  return body.group
+}
+function lineup(gap: number, camDist: number, status?: string): THREE.Group {
+  const g = new THREE.Group()
+  TYPES.forEach((type, i) => { const r = labRobot(type, camDist, status); r.position.y = (2 - i) * gap; g.add(r) })
+  return g
+}
+export const lab: Record<string, () => THREE.Object3D> = {
+  ...Object.fromEntries(TYPES.map((type) => [type, () => labRobot(type)])),
+  ...Object.fromEntries(TYPES.map((type) => [`${type}-parked`, () => labRobot(type, 6, 'idle')])),
+  lineup: () => lineup(2.6, 12, 'idle'),
+  'pov-lineup': () => {                                 // a white ball at every POV camera position
+    const g = lineup(2.6, 12, 'idle')
+    TYPES.forEach((type, i) => { const [x, , z] = createMachine(type).camera.offset, m = new THREE.Mesh(new THREE.SphereGeometry(0.05, 16, 12), new THREE.MeshBasicMaterial()); m.position.set(x, (2 - i) * 2.6, z); g.add(m) })
+    return g
+  },
+  'lineup-stranded': () => lineup(2.6, 12, 'stranded'),
+  'lineup-map': () => lineup(9, 95),
 }

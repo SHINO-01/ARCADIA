@@ -184,6 +184,8 @@ class ArcadiaSupervisor : public rclcpp::Node {
     json p;
     try { p = e.payload_json.empty() ? json::object() : json::parse(e.payload_json); } catch (...) { p = json::object(); }
     if (e.kind == "robot_online" && world_.loaded) {
+      auto up = world_.robots.find(e.robot_id);  // an AGV that restarted during a tow has let go of its unit
+      if (up != world_.robots.end()) { up->second.towing.clear(); up->second.tow_attached = false; }
       // A controller that boots after the farm was spawned missed the world_load: replay it so the
       // robot learns its home dock (return-to-dock reflex, return_home) and active flag.
       Command c;
@@ -197,7 +199,7 @@ class ArcadiaSupervisor : public rclcpp::Node {
       if (it != world_.robots.end()) { it->second.towing = p.value("target", ""); it->second.tow_attached = true; }
       auto tgt = world_.robots.find(p.value("target", ""));
       if (tgt != world_.robots.end()) tgt->second.pinned = false;  // the winch frees it
-    } else if (e.kind == "tow_complete") {
+    } else if (e.kind == "tow_complete" || e.kind == "tow_released") {  // delivered, or the tow was cut short
       auto it = world_.robots.find(e.robot_id);
       if (it != world_.robots.end()) {
         // The unit stays where it was delivered (the repair station apron), behind the AGV.
@@ -235,7 +237,7 @@ class ArcadiaSupervisor : public rclcpp::Node {
     const double *p = agv.node->getPosition();
     const double *o = agv.node->getOrientation();  // 3x3 row-major; heading = atan2(o[3], o[0])
     double yaw = std::atan2(o[3], o[0]);
-    const double tr[3] = {p[0] - 2.1 * std::cos(yaw), p[1] - 2.1 * std::sin(yaw), 0.25};
+    const double tr[3] = {p[0] - 2.6 * std::cos(yaw), p[1] - 2.6 * std::sin(yaw), 0.25};
     tgt->second.node->getField("translation")->setSFVec3f(tr);
     const double rot[4] = {0, 0, 1, yaw};
     tgt->second.node->getField("rotation")->setSFRotation(rot);

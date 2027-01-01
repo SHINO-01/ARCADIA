@@ -6,8 +6,11 @@ import os
 import sys
 import time
 import urllib.request
+from pathlib import Path
 
-BASE = os.environ.get("ARCADIA_API", "http://localhost:8080/api")
+ENV = Path(__file__).resolve().parent.parent / ".env"
+LOCAL = dict(line.split("=", 1) for line in (ENV.read_text().splitlines() if ENV.exists() else []) if "=" in line and not line.startswith("#"))
+BASE = os.environ.get("ARCADIA_API") or f"http://localhost:{LOCAL.get('HTTP_PORT') or 8080}/api"
 # North Field: an irrigated row-crop field west of Madera, California (San Joaquin Valley), chosen because it
 # is real farmland on flat ground (slope < 0.5 %, no buildings inside). The site analysis confirms both.
 DEMO = {
@@ -30,15 +33,26 @@ def call(method, path, body=None, timeout=300):
 
 
 def login() -> None:
-    """When the deployment requires a login (ARCADIA_AUTH_REQUIRED=true), sign in with ARCADIA_USER / ARCADIA_PASSWORD."""
+    """When the deployment requires a login (ARCADIA_AUTH_REQUIRED=true), sign in with ARCADIA_USER / ARCADIA_PASSWORD,
+    or on this machine with the first admin account from .env."""
     global COOKIE
     user, pw = os.environ.get("ARCADIA_USER"), os.environ.get("ARCADIA_PASSWORD")
+    if not (user and pw) and BASE.startswith("http://localhost:"):
+        user, pw = LOCAL.get("ARCADIA_ADMIN_USER"), LOCAL.get("ARCADIA_ADMIN_PASSWORD")
     if not (user and pw):
         return
     req = urllib.request.Request(BASE + "/auth/login", data=json.dumps({"username": user, "password": pw}).encode(), method="POST",
                                  headers={"Content-Type": "application/json"})
-    with urllib.request.urlopen(req, timeout=30) as r:
-        COOKIE = r.headers.get("Set-Cookie", "").split(";")[0]
+    try:
+        with urllib.request.urlopen(req, timeout=30) as r:
+            COOKIE = r.headers.get("Set-Cookie", "").split(";")[0]
+    except urllib.error.HTTPError as e:
+        if e.code != 401:
+            raise
+        if not call("GET", "/auth/session").get("auth_required", True):
+            return      # an open dashboard: no sign-in needed
+        sys.exit(f"The sign-in as {user} was refused (its password has probably been changed). "
+                 "Run it again with ARCADIA_USER and ARCADIA_PASSWORD set to an admin account.")
 
 
 def say(msg):

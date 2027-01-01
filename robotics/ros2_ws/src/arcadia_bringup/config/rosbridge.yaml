@@ -10,3 +10,9 @@ rosbridge_websocket:
     use_compression: false
     call_services_in_new_thread: true
     send_action_goals_in_new_thread: true
+    # rosbridge has no sign-in. Only what the backend uses is reachable through it; keep port 9090 on a
+    # trusted network or behind a firewall, because /arcadia/command drives the robots.
+    topics_pub_glob: "['/arcadia/command']"
+    topics_sub_glob: "['/arcadia/telemetry', '/arcadia/event', '/arcadia/scan', '/diagnostics', '/diagnostics_agg']"
+    services_glob: "[]"
+    actions_glob: "[]"      # unset means any action, such as Nav2's /navigate_to_pose

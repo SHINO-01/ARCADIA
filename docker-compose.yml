@@ -29,6 +29,7 @@ services:
     ports:
       - "${HTTP_PORT:-8080}:80"
       - "${HTTPS_PORT:-8443}:443"
+    expose: ["8088"]      # for the tunnel containers; never publish it (see the Caddyfile)
     volumes:
       - ./infra/caddy/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data
@@ -134,14 +135,15 @@ services:
   # https://*.trycloudflare.com address that changes on restart. WebSockets pass through.
   tunnel:
     image: cloudflare/cloudflared:latest
-    command: ["tunnel", "--no-autoupdate", "--url", "http://caddy:80"]
+    command: ["tunnel", "--no-autoupdate", "--url", "http://caddy:8088"]      # Caddy's listener for the tunnel (not published)
     depends_on:
       - caddy
     restart: unless-stopped
     profiles: ["tunnel"]
 
   # Your own domain (setup.sh --tunnel-token TOKEN): a named tunnel created in the Cloudflare
-  # dashboard, public hostname -> http://caddy:80
+  # dashboard, public hostname -> http://caddy:8088 (http://caddy:80 also works, but then all visitors
+  # share one address and one limit for wrong passwords)
   tunnel-named:
     image: cloudflare/cloudflared:latest
     command: ["tunnel", "--no-autoupdate", "run"]

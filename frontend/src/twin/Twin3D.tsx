@@ -1,12 +1,12 @@
 /** The 3D twin: the live farm rendered in the browser from the world config, the world model's
- * field state and the robots' telemetry (no video stream). Cameras: overview, top, follow, robot POV.
+ * field state and the robots' telemetry (no video stream). Everything in it is generated in code (gen/). Cameras: overview, top, follow, robot POV.
  * One WebGL context, created on mount and disposed on unmount; the loop pauses while hidden. */
 import { useEffect, useRef, useState } from 'react'
 import * as THREE from 'three'
 import { clsx } from 'clsx'
 import { Box, Camera, Crosshair, Eye, Palette, Radar, Video } from 'lucide-react'
 import { api } from '../lib/api'
-import { CROP_COLORS, ROBOT_COLOR } from '../lib/types'
+import { ROBOT_COLOR } from '../lib/types'
 import { worldApi, type WorldConfig } from '../lib/world'
 import { fieldDirty, fieldVisuals, liveRegistry, liveScans, sectionOverrides, useLive } from '../store/live'
 import { sectionColor } from '../lib/sectionColor'
@@ -19,17 +19,28 @@ import { Segmented } from '../components/ui'
 import { WebotsView } from '../components/WebotsView'
 import { CAM_MODES, CameraRig, type CamMode } from './cameras'
 import { buildFarm, disposeObject, type FarmScene } from './farm'
-import { Origin, lerpAngle } from './geo'
-import { buildHedgerow, buildLowPolyTerrain, buildObstacles, fieldRing } from './lowpoly'
+import { cropSpec } from './gen/crops'
+import { Origin, fieldRing, groundHit, lerpAngle } from './geo'
+import { buildNeighbours, buildYard } from './gen/buildings'
+import { buildGround, type Ground } from './gen/ground'
+import { WIND } from './gen/materials'
+import { GrassField, hedgeSpots, plantTrees, standSpots } from './gen/vegetation'
 import { LIDAR_UAV, LIDAR_UGV, Lidar, type Detection } from './lidar'
-import { animateRobot, createRobot, setRobotName, type RobotBody } from './robots'
-import { applySun, makeSky, sunPosition } from './sun'
-import { buildTerrain, heightSampler } from './terrain'
+import { animateRobot, createRobot, setRobotName, spreadTags, type RobotBody } from './robots'
+import { QualityGovernor } from './quality'
+import { applySun, disposeSky, fitShadow, makeSky, setupRenderer, sunPosition } from './sun'
+import { heightSampler, satelliteTexture } from './terrain'
 
 THREE.Object3D.DEFAULT_UP.set(0, 0, 1)
 
-type Style = 'lowpoly' | 'satellite'
-interface Engine { world: WorldConfig; rig: CameraRig; bodies: Map<string, RobotBody>; farm: FarmScene; terrain: THREE.Mesh; obstacles: THREE.Group | null; scene: THREE.Scene; origin: Origin; groundAt: (x: number, y: number) => number; restyle: (s: Style) => Promise<void>; lidar: Lidar | null; lidarFor: string | null; makeLidar: (robotId: string) => void; dropLidar: () => void }
+type Style = 'model' | 'satellite'
+interface Engine { world: WorldConfig; rig: CameraRig; bodies: Map<string, RobotBody>; farm: FarmScene; ground: Ground; neighbours: THREE.Object3D[]; solids: THREE.Object3D[]; scene: THREE.Scene; origin: Origin; groundAt: (x: number, y: number) => number; restyle: (s: Style) => Promise<void>; lidar: Lidar | null; lidarFor: string | null; makeLidar: (robotId: string) => void; dropLidar: () => void; hour: number | null /* a fixed time of day, for scripted pictures */ }
+
+/** Distance from a point to the segment a-b. */
+function nearSegment(x: number, y: number, a: number[], b: number[]) {
+  const dx = b[0] - a[0], dy = b[1] - a[1], t = Math.max(0, Math.min(1, ((x - a[0]) * dx + (y - a[1]) * dy) / (dx * dx + dy * dy || 1)))
+  return Math.hypot(x - a[0] - t * dx, y - a[1] - t * dy)
+}
 
 type ZoneKind = Exclude<DrawPurpose, 'boundary'>
 interface DrawApi { start(kind: ZoneKind): void; finish(): void; cancel(): void }
@@ -56,7 +67,8 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
   const bridge = useLive((s) => s.bridge)
   const zones = useLive((s) => s.zones)
   const [mode, setMode] = useState<CamMode>('overview')
-  const [style, setStyle] = useState<Style>('lowpoly')
+  useEffect(() => { useUI.getState().setHoverInfo(null) }, [mode])   // what was under the pointer is not there any more
+  const [style, setStyle] = useState<Style>('model')
   const [lidarOn, setLidarOn] = useState(true)
   const [scan, setScan] = useState<{ pts: number; objs: Detection[]; real: boolean }>({ pts: 0, objs: [], real: false })
   const bevRef = useRef<HTMLCanvasElement>(null)
@@ -66,11 +78,11 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
   const [drawing, setDrawing] = useState<{ kind: ZoneKind; n: number } | null>(null)
   const drawApi = useRef<DrawApi | null>(null)
   const [error, setError] = useState('')
-  const [stats, setStats] = useState({ fps: 0, tris: 0 })
+  const [stats, setStats] = useState({ fps: 0, tris: 0, quality: '' })
   const mount = useRef<HTMLDivElement>(null)
   const engine = useRef<Engine | null>(null)
   const modeRef = useRef<CamMode>('overview')
-  const styleRef = useRef<Style>('lowpoly')
+  const styleRef = useRef<Style>('model')
   const trackedRef = useRef<string | null>(null)
   const beaconRef = useRef<THREE.Mesh | null>(null)
 
@@ -84,10 +96,10 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
   // keyboard: camera modes (ignored while typing)
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as HTMLElement)?.tagName === 'INPUT' || e.metaKey || e.ctrlKey) return
+      if ((e.target as HTMLElement)?.tagName === 'INPUT' || e.metaKey || e.ctrlKey || e.altKey) return
       if (e.key === 'Enter') { drawApi.current?.finish(); return }
       if (e.key === 'Escape') { drawApi.current?.cancel(); return }
-      const panKey: Record<string, [number, number]> = { ArrowLeft: [-0.08, 0], ArrowRight: [0.08, 0], ArrowUp: [0, 0.08], ArrowDown: [0, -0.08], a: [-0.08, 0], d: [0.08, 0], w: [0, 0.08], s: [0, -0.08] }
+      const panKey: Record<string, [number, number]> = { ArrowLeft: [-0.08, 0], ArrowRight: [0.08, 0], ArrowUp: [0, 0.08], ArrowDown: [0, -0.08] }   // not WASD: S orders the selected units to stop
       if (panKey[e.key] && !e.shiftKey && (engine.current?.rig.mode === 'overview' || engine.current?.rig.mode === 'top')) { e.preventDefault(); engine.current!.rig.pan(...panKey[e.key]); return }
       const m = CAM_MODES.find((c) => c.key.toLowerCase() === e.key.toLowerCase())
       if (m) { setMode(m.value); engine.current?.rig.setMode(m.value) }
@@ -104,19 +116,25 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
     let cancelled = false
     let raf = 0
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' })
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.25))  // integrated graphics
+    const governor = new QualityGovernor()
+    const applyQuality = () => renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, governor.current.pixelRatio))
+    applyQuality()
     renderer.setSize(el.clientWidth, el.clientHeight)
-    renderer.outputColorSpace = THREE.SRGBColorSpace
+    setupRenderer(renderer)
     el.appendChild(renderer.domElement)
     const scene = new THREE.Scene()
-    const sky = makeSky(scene)
+    const sky = makeSky(scene, renderer, governor.current.shadow)
     const rig = new CameraRig(renderer.domElement, el.clientWidth / Math.max(1, el.clientHeight))
     const bodies = new Map<string, RobotBody>()
+    const updates: ((eye: THREE.Vector3, focus: THREE.Vector3) => void)[] = []      // scenery that follows the camera: tree detail, grass
+    const moving: THREE.Object3D[] = []                                              // parts with a tick: turbine blades
     const raycaster = new THREE.Raycaster()
     const pointer = new THREE.Vector2()
     let down: { x: number; y: number } | null = null
+    let photo: ReturnType<typeof satelliteTexture> | null = null
 
     const init = async () => {
+      if (isLive) fieldDirty.clear()                             // from here on it holds what arrives while the state is fetched
       const [world, grid, visuals, analysis] = await Promise.all([
         isLive ? worldApi.active() : (api.world(farm.id) as Promise<WorldConfig>),
         isLive ? worldApi.terrain().catch(() => null) : Promise.resolve(null),
@@ -127,38 +145,36 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       const origin = new Origin(farm.centroid_lat, farm.centroid_lng)
       const groundAt = heightSampler(grid)
       const ring = fieldRing(farm.boundary, origin)
-      const makeTerrain = (s: Style) => s === 'satellite' ? buildTerrain(world.terrain, grid, origin) : Promise.resolve(buildLowPolyTerrain(world.terrain, grid, ring))
-      const makeObstacles = () => (analysis?.imagery?.obstacles?.length ? buildObstacles(analysis.imagery.obstacles, origin, groundAt) : null)
-      const terrain = await makeTerrain(styleRef.current)
-      if (cancelled) { disposeObject(terrain); return }
-      scene.add(terrain)
-      // the map camera is clamped to the farm, but the ground still continues under its edges: one big grass plane
-      const apron = new THREE.Mesh(new THREE.PlaneGeometry((world.terrain.max_x - world.terrain.min_x) * 4, (world.terrain.max_y - world.terrain.min_y) * 4), new THREE.MeshLambertMaterial({ color: 0x66843a }))
-      const zFloor = grid && grid.z.length ? grid.z.reduce((a, b) => Math.min(a, b), Infinity) : groundAt((world.terrain.min_x + world.terrain.max_x) / 2, (world.terrain.min_y + world.terrain.max_y) / 2)
-      apron.position.set((world.terrain.min_x + world.terrain.max_x) / 2, (world.terrain.min_y + world.terrain.max_y) / 2, zFloor - 0.3)   // under the lowest point of the terrain, never through it
-      apron.name = 'terrain'
-      scene.add(apron)
-      const obstacles = styleRef.current === 'lowpoly' ? makeObstacles() : null
-      if (obstacles) scene.add(obstacles)
-      if (ring) {   // a hedgerow round the field, kept off the tracks and the yard
-        const clear = (x: number, y: number) => world.tracks.some((t) => t.coords.some(([tx, ty]) => Math.hypot(tx - x, ty - y) < 7)) || (world.infrastructure ?? []).some((s) => Math.hypot(s.x - x, s.y - y) < 14)
-        scene.add(buildHedgerow(ring, groundAt, clear))
+      const ground = buildGround({ world, grid, ring, groundAt })
+      scene.add(ground.group)
+      const yard = world.infrastructure ?? []
+      // the robots come from the access point on the track: the open side of each yard building faces it
+      const buildings = buildYard(yard, groundAt, (site) => { const a = (site as (typeof yard)[number] & { access?: number[] }).access; return a ? Math.atan2(a[1] - site.y, a[0] - site.x) : 0 })
+      scene.add(buildings)
+      buildings.traverse((o) => { if (o.userData.tick) moving.push(o) })
+      const obstacles = analysis?.imagery?.obstacles ?? []
+      const houses = buildNeighbours(obstacles, (lat, lng) => origin.toXY(lat, lng), groundAt, yard)
+      const clear = (x: number, y: number) => world.tracks.some((t) => t.coords.some(([tx, ty], k) => k > 0 && nearSegment(x, y, t.coords[k - 1], [tx, ty]) < t.width / 2 + 2.5)) || yard.some((s) => Math.hypot(s.x - x, s.y - y) < 11)
+      const stands = obstacles.filter((o) => o.kind !== 'building' && o.kind !== 'water').map((o) => o.lnglat.map(([lng, lat]) => origin.toXY(lat, lng))).filter((r) => r.length > 2)
+      const trees = plantTrees([...ground.trees, ...(ring ? hedgeSpots(ring, groundAt, clear) : []), ...stands.flatMap((r) => standSpots(r, groundAt))])
+      const grass = new GrassField(groundAt, ground.isGrass)
+      scene.add(houses, trees.group, grass.group)
+      updates.push((eye) => trees.update(eye), (eye, focus) => grass.update(eye, focus))
+      const neighbours = [houses, trees.group, grass.group]      // the satellite photo shows these itself
+      const restyle = async (style: Style) => {
+        const tex = style === 'satellite' ? await (photo ??= satelliteTexture(world.terrain, origin)) : null
+        if (cancelled || styleRef.current !== style) return
+        ground.setSatellite(tex)
+        for (const o of neighbours) o.visible = style !== 'satellite'
       }
-      const restyle = async (s: Style) => {
-        const e = engine.current
-        if (!e) return
-        const next = await makeTerrain(s)
-        const e2 = engine.current
-        if (!e2 || cancelled) { disposeObject(next); return }
-        e2.scene.remove(e2.terrain); disposeObject(e2.terrain); e2.terrain = next; e2.scene.add(next)
-        if (e2.obstacles) { e2.scene.remove(e2.obstacles); disposeObject(e2.obstacles); e2.obstacles = null }
-        if (s === 'lowpoly') { e2.obstacles = makeObstacles(); if (e2.obstacles) e2.scene.add(e2.obstacles) }
-      }
-      const fs = buildFarm(world, groundAt)
+      const fs = buildFarm(world, groundAt, ground)
       scene.add(fs.group)
-      for (const [id, v] of Object.entries(visuals)) { fs.setSection(id, v); if (isLive && !fieldVisuals.has(id)) fieldVisuals.set(id, v) }
-      if (isLive) { for (const [id, v] of fieldVisuals) fs.setSection(id, v); fieldDirty.clear() }
-      else for (const sec of world.sections) { const c = new THREE.Color(CROP_COLORS[sec.crop] ?? '#8fd17a'); fs.setSection(sec.id, [0.5, c.r, c.g, c.b, 0]) }  // preview: mid-season
+      if (isLive) {                                              // the fetched state is the truth, except where a newer update came in meanwhile
+        for (const [id, v] of Object.entries(visuals)) if (!fieldDirty.has(id)) fieldVisuals.set(id, v)
+        for (const sec of world.sections) { const v = fieldVisuals.get(sec.id); if (v) fs.setSection(sec.id, v) }
+        fieldDirty.clear()
+      }
+      else for (const sec of world.sections) fs.setSection(sec.id, [cropSpec(sec.crop).hMature * 0.85, 0.2, 0.55, 0.17, 0])   // preview: a healthy crop at mid-season
       for (const r of world.robots) {
         const body = createRobot(r.type)
         body.group.position.set(r.x, r.y, groundAt(r.x, r.y) + (r.type === 'scout_uav' ? r.z : 0))
@@ -167,13 +183,11 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
         scene.add(body.group)
       }
       const centre = new THREE.Vector3((world.terrain.min_x + world.terrain.max_x) / 2, (world.terrain.min_y + world.terrain.max_y) / 2, 0)
-      // the map opens on the farmstead (docks and sheds, where the robots start), a third of the way into the field
-      const yard = world.infrastructure ?? []
-      const start = yard.length ? new THREE.Vector3(yard.reduce((a, s) => a + s.x, 0) / yard.length, yard.reduce((a, s) => a + s.y, 0) / yard.length, 0).lerp(centre, 0.12) : centre.clone()
+      // the map opens on the dock where the first robot stands, with the crop beside it in view
+      const first = world.robots.find((r) => r.active && r.type !== 'scout_uav') ?? world.robots[0]
+      const start = first ? new THREE.Vector3(first.x, first.y, 0).lerp(centre, 0.1) : centre.clone()
       const span = Math.max(world.terrain.max_x - world.terrain.min_x, world.terrain.max_y - world.terrain.min_y)
-      scene.fog = new THREE.Fog(0xb9cfa8, span * 1.6, span * 5)   // haze the colour of distant farmland, never a sky line
-      rig.setFarm(centre, span, { minX: world.terrain.min_x, maxX: world.terrain.max_x, minY: world.terrain.min_y, maxY: world.terrain.max_y }, start)
-      fs.updateLod(start.x, start.y, span * 0.2)
+      rig.setFarm(centre, span, { minX: world.terrain.min_x, maxX: world.terrain.max_x, minY: world.terrain.min_y, maxY: world.terrain.max_y }, start, -(grid?.z ?? []).reduce((a, z) => Math.min(a, z), 0))
       rig.setMode(modeRef.current)
       const sectionInfo = (i: number) => {
         const sec = world.sections[i]
@@ -192,28 +206,28 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
         if (!e) return
         dropLidar()
         const type = liveRegistry.get(robotId)?.type ?? e.bodies.get(robotId)?.group.userData.type ?? 'seeder_ugv'
-        // beds are scanned through their slabs (cheap, one box per section); the instanced plants and row hedges are far too heavy to raycast
-        const targets = () => [fs.beds, ...fs.group.children.filter((c) => c !== fs.beds && c !== fs.weeds && !c.name.startsWith('tracks') && !c.name.startsWith('plants-') && c.name !== 'canopy'),
-          ...(e.obstacles ? [e.obstacles] : []), ...[...e.bodies.entries()].filter(([id]) => id !== robotId).map(([, b]) => b.group)]
+        // the beam hits invisible stand-ins (one box per bed section, tree, building and robot): the drawn models are far too fine to raycast
+        const targets = () => [fs.beds, ...e.solids, ...[...e.bodies.entries()].filter(([id]) => id !== robotId).map(([, b]) => b.group)]
         const lidar = new Lidar(type === 'scout_uav' ? LIDAR_UAV : LIDAR_UGV, targets, groundAt, sectionInfo)
         e.scene.add(lidar.points, lidar.boxes, lidar.labels)
         e.lidar = lidar; e.lidarFor = robotId
       }
-      engine.current = { world, rig, bodies, farm: fs, terrain, obstacles, scene, origin, groundAt, restyle, lidar: null, lidarFor: null, makeLidar, dropLidar }
+      engine.current = { world, rig, bodies, farm: fs, ground, neighbours, solids: [buildings, houses, trees.group], scene, origin, groundAt, restyle, lidar: null, lidarFor: null, makeLidar, dropLidar, hour: null }
       ;(window as unknown as { __twin?: Engine }).__twin = engine.current   // for scripted inspection (audit tooling)
+      if (styleRef.current === 'satellite') void restyle('satellite')
       setError('')
       setLoaded(farm.id)
       loop(performance.now())
     }
 
-    let last = performance.now(), frames = 0, lastFps = last, lastSun = 0
+    let last = performance.now(), frames = 0, lastFps = last, lastSun = -1e9, lastScenery = 0, frame = 0
+    const eye = new THREE.Vector3(), focusAt = new THREE.Vector3()
     let lastReal: { t: number } | null = null
-    let lastLod = 0
     const realT = (r: { t: number }) => performance.now() - (Date.now() - r.t)   // scan wall time on the frame clock
     const loop = (now: number) => {
       if (cancelled) return
       raf = requestAnimationFrame(loop)
-      if (document.hidden) return
+      if (document.hidden) { governor.pause(2); return }
       const dt = Math.min(0.1, (now - last) / 1000); last = now
       const e = engine.current!
       // robots: interpolate between the last two telemetry samples (a planned farm shows them parked at the yard)
@@ -224,33 +238,44 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
         const x = r.prevX + (r.x - r.prevX) * k, y = r.prevY + (r.y - r.prevY) * k
         const heading = lerpAngle(r.prevHeading, r.heading, k)
         const airborne = r.type === 'scout_uav'
-        body.group.position.set(x, y, e.groundAt(x, y) + (airborne ? r.z : 0))
+        const onPad = (e.world.infrastructure ?? []).some((s) => Math.abs(s.x - x) < 3.5 && Math.abs(s.y - y) < 3.5)
+        body.group.position.set(x, y, e.groundAt(x, y) + (onPad ? 0.045 : 0) + (airborne ? r.z : 0))
         body.group.rotation.z = heading
         const fleetRow = useLive.getState().fleet[r.id]
         if (fleetRow?.name) setRobotName(body, fleetRow.name)
         animateRobot(body, dt, r.speed, airborne && r.z > 0.5, r.status, now, r.id === trackedRef.current, e.rig.camera.position.distanceTo(body.group.position))
       }
-      if (now - lastLod > 400) {   // plant detail follows the camera focus (the map target, or the tracked robot)
-        lastLod = now
-        const tr = trackedRef.current ? e.bodies.get(trackedRef.current) : null
-        const focus = (modeRef.current === 'follow' || modeRef.current === 'pov') && tr ? tr.group.position : e.rig.controls.target
-        e.farm.updateLod(focus.x, focus.y, e.rig.camera.position.distanceTo(focus))
-      }
+      if (!isLive) for (const b of e.bodies.values()) animateRobot(b, dt, 0, false, 'idle', now, false, e.rig.camera.position.distanceTo(b.group.position))
       if (isLive && fieldDirty.size) { for (const id of fieldDirty) { const v = fieldVisuals.get(id); if (v) e.farm.setSection(id, v) } fieldDirty.clear() }
-      e.farm.group.traverse((o) => { if (o.userData.spin) o.rotation.y += dt * 1.2 })
       if (beaconRef.current) { const b = beaconRef.current; const age = (now - b.userData.t0) / 1000; b.position.z = b.userData.z + 1.2 + 0.3 * Math.sin(now / 150); if (age > 4) { e.scene.remove(b); disposeObject(b); beaconRef.current = null } }
       if (now - lastSun > 5000) {
         lastSun = now
         const clock = useWorld.getState().clock, wx = useWorld.getState().weather
-        const { el: sunEl, az } = clock ? sunPosition(farm.centroid_lat, clock.doy, clock.hour) : { el: 0.9, az: 3.6 }
-        applySun(sky, e.scene, sunEl, az, wx?.cloud ?? 0.2, e.rig.controls.target)
+        const { el: sunEl, az } = clock ? sunPosition(farm.centroid_lat, clock.doy, e.hour ?? clock.hour) : { el: 0.9, az: 3.6 }
+        renderer.toneMappingExposure = applySun(sky, e.scene, sunEl, az, wx?.cloud ?? 0.2)
+        WIND.strength.value = THREE.MathUtils.clamp((wx?.wind ?? 2.5) / 8, 0.12, 1)
       }
-      const t = trackedRef.current ? liveRegistry.get(trackedRef.current) : null
-      const tb = trackedRef.current ? e.bodies.get(trackedRef.current) : null
-      const pose = t && tb ? { x: tb.group.position.x, y: tb.group.position.y, z: tb.group.position.z, heading: tb.group.rotation.z } : null
+      const tid = isLive ? trackedRef.current : e.world.robots.find((r) => r.type !== 'scout_uav')?.id ?? null      // a preview has no fleet: look from a parked robot
+      const tb = tid && (!isLive || liveRegistry.has(tid)) ? e.bodies.get(tid) : null
+      const at = tb?.group.position
+      const pose = tb && at ? { x: at.x, y: at.y, z: at.z, heading: tb.group.rotation.z, airborne: at.z - e.groundAt(at.x, at.y) > 1.5 } : null
       e.rig.update(dt, pose, tb?.camera ?? null)
+      e.rig.camera.updateMatrixWorld()
+      spreadTags(e.bodies.values(), e.rig.camera)
+      // the world moves: wind, turbine blades, and detail that follows the camera
+      WIND.time.value = now / 1000; sky.uniforms.uTime.value = now / 1000
+      for (const o of moving) o.userData.tick(dt, now / 1000)
+      const chasing = (modeRef.current === 'follow' || modeRef.current === 'pov') && !!pose
+      eye.copy(e.rig.camera.position)
+      focusAt.copy(chasing ? tb!.group.position : e.rig.controls.target)
+      e.farm.update(e.rig.camera, governor.current.detail)
+      if (now - lastScenery > 300) { lastScenery = now; for (const f of updates) f(eye, focusAt) }
+      e.ground.update(now / 1000)
+      // shadows: round the robot when chasing it, else the ground in view; redrawn every other frame
+      const seen = chasing ? null : e.rig.view()
+      if (frame++ % 2 === 0) { if (seen) fitShadow(sky, seen.centre, Math.min(130, seen.radius)); else fitShadow(sky, focusAt, 45); renderer.shadowMap.needsUpdate = sky.sun.castShadow }
       // LiDAR: around the tracked robot in follow and POV views
-      const wantLidar = lidarRef.current && (modeRef.current === 'follow' || modeRef.current === 'pov') && !!trackedRef.current && !!pose
+      const wantLidar = isLive && lidarRef.current && (modeRef.current === 'follow' || modeRef.current === 'pov') && !!trackedRef.current && !!pose
       if (wantLidar) {
         if (e.lidarFor !== trackedRef.current) e.makeLidar(trackedRef.current!)
         const real = liveScans.get(trackedRef.current!)
@@ -268,12 +293,15 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
           setScan({ pts: e.lidar.pointCount, objs: e.lidar.objects.slice(0, 12), real: false })
         }
       } else if (e.lidar) { e.dropLidar(); setScan({ pts: 0, objs: [], real: false }) }
+      // three.js counts frames after the shadow pass, so the frame that follows one starts with the same number and skips
+      // its instance uploads: plants vanish and wheels lag for that frame. Counting here gives every frame its own number.
+      renderer.info.render.frame++
       renderer.render(e.scene, e.rig.camera)
       frames++
-      if (now - lastFps > 1000) { setStats({ fps: frames, tris: renderer.info.render.triangles }); frames = 0; lastFps = now }
+      if (now - lastFps > 1000) { frames = Math.round((frames * 1000) / (now - lastFps)); if (governor.sample(frames)) { applyQuality(); const px = governor.current.shadow; if (sky.sun.shadow.mapSize.x !== px) { sky.sun.shadow.mapSize.set(px, px); sky.sun.shadow.map?.dispose(); sky.sun.shadow.map = null } } setStats({ fps: frames, tris: renderer.info.render.triangles, quality: governor.current.name }); frames = 0; lastFps = now }
     }
 
-    const onResize = () => { const w = el.clientWidth, h = el.clientHeight; renderer.setSize(w, h); rig.camera.aspect = w / Math.max(1, h); rig.camera.updateProjectionMatrix() }
+    const onResize = () => { const w = el.clientWidth, h = el.clientHeight; renderer.setSize(w, h); rig.camera.aspect = w / Math.max(1, h); rig.camera.updateProjectionMatrix(); rig.fit() }
     const ro = new ResizeObserver(onResize); ro.observe(el)
     const castAt = (ev: { clientX: number; clientY: number }) => {
       const e = engine.current!
@@ -283,9 +311,9 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       let robot: string | null = null
       const hr = raycaster.intersectObjects([...e.bodies.values()].map((b) => b.group), true)[0]
       if (hr) { let o: THREE.Object3D | null = hr.object; while (o && !o.userData.robotId) o = o.parent; robot = (o?.userData.robotId as string) ?? null }
-      const hit = raycaster.intersectObjects([e.farm.beds, e.terrain], false)[0]
-      const section = hit && hit.object === e.farm.beds && hit.instanceId !== undefined ? e.world.sections[hit.instanceId] : null
-      return { robot, point: hit?.point ?? null, section }
+      const hit = groundHit(raycaster.ray.origin, raycaster.ray.direction, e.groundAt)
+      const i = hit ? e.farm.sectionAt(hit.x, hit.y) : -1
+      return { robot, point: hit && new THREE.Vector3(hit.x, hit.y, hit.z), section: i >= 0 ? e.world.sections[i] : null }
     }
     const dropBeacon = (p: THREE.Vector3, colour: string) => {
       const e = engine.current!
@@ -413,37 +441,44 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       if (!point) return
       const [lat, lng] = engine.current.origin.toLatLng(point.x, point.y)
       if (ev.shiftKey) { ui.addRoutePoint({ lat, lng }); return }
-      dropBeacon(point, '#7ce38b')
-      for (const rid of ui.selected) {
-        try { await api.dispatch(rid, { kind: 'goto', lat, lng }) } catch (err) { notify(`${rid}: ${(err as Error).message}`, 'err') }
+      const sent: string[] = [], refused: string[] = []
+      for (const rid of [...ui.selected]) {
+        try { await api.dispatch(rid, { kind: 'goto', lat, lng }); sent.push(rid) } catch (err) { refused.push(`${rid}: ${(err as Error).message}`) }
       }
-      notify(`Move → ${ui.selected.join(', ')}`, 'ok')
+      if (sent.length && engine.current) dropBeacon(point, '#7ce38b')
+      if (refused.length) notify([...refused, ...(sent.length ? [`on the way: ${sent.join(', ')}`] : [])].join(' · '), 'err')
+      else notify(`Move → ${sent.join(', ')}`, 'ok')
     }
-    renderer.domElement.addEventListener('pointerdown', onDown)
-    renderer.domElement.addEventListener('pointerdown', onRightDown)
-    renderer.domElement.addEventListener('pointerup', onUp)
-    renderer.domElement.addEventListener('pointermove', onMove)
-    renderer.domElement.addEventListener('pointerleave', () => engine.current?.rig.setEdge(NaN, NaN))
-    renderer.domElement.addEventListener('contextmenu', onContext)
-    renderer.domElement.addEventListener('dblclick', onDouble)
+    // one signal for all of them: a listener left behind would keep the whole scene in memory
+    const canvas = renderer.domElement, listeners = new AbortController(), on = { signal: listeners.signal }
+    canvas.addEventListener('pointerdown', onDown, on)
+    canvas.addEventListener('pointerdown', onRightDown, on)
+    canvas.addEventListener('pointerup', onUp, on)
+    canvas.addEventListener('pointermove', onMove, on)
+    canvas.addEventListener('pointerleave', () => { rig.setEdge(NaN, NaN); useUI.getState().setHoverInfo(null) }, on)
+    canvas.addEventListener('contextmenu', onContext, on)
+    canvas.addEventListener('dblclick', onDouble, on)
     init().catch((err) => { if (!cancelled) setError((err as Error).message) })
 
     return () => {
       cancelled = true
       cancelAnimationFrame(raf)
       ro.disconnect()
-      renderer.domElement.removeEventListener('pointerdown', onDown)
-      renderer.domElement.removeEventListener('pointerdown', onRightDown)
-      renderer.domElement.removeEventListener('pointerup', onUp)
-      renderer.domElement.removeEventListener('pointermove', onMove)
-      renderer.domElement.removeEventListener('contextmenu', onContext)
-      renderer.domElement.removeEventListener('dblclick', onDouble)
+      listeners.abort()
       drawApi.current = null
       useUI.getState().setHoverInfo(null)
       useUI.getState().setDrawPurpose('boundary')
       const e = engine.current
-      if (e) { disposeObject(e.scene); e.rig.dispose() }
+      e?.dropLidar()
+      e?.ground.dispose()
+      disposeObject(scene, true)
+      rig.dispose()                                          // also when the farm never finished loading: the controls listen on the document
+      disposeSky(sky)
+      photo?.then((p) => p.texture.dispose(), () => {})
+      updates.length = moving.length = 0
       engine.current = null
+      const debug = window as unknown as { __twin?: Engine }
+      if (debug.__twin === e) delete debug.__twin
       beaconRef.current = null
       renderer.dispose()
       renderer.forceContextLoss()
@@ -530,10 +565,10 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
   )
   return (
     <div className="relative h-full w-full overflow-hidden rounded-lg border border-line bg-black">
-      <div ref={mount} className="h-full w-full" />
+      <div ref={mount} className="absolute inset-0" />
       {status !== 'ready' && (
         <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-bg/80 text-center text-xs text-fg-3">
-          {status === 'loading' && <><span className="h-5 w-5 animate-spin rounded-full border-2 border-leaf border-t-transparent" />Building the farm from the world model and satellite imagery…</>}
+          {status === 'loading' && <><span className="h-5 w-5 animate-spin rounded-full border-2 border-leaf border-t-transparent" />Building the farm from the world model…</>}
           {status === 'idle' && <><Box size={22} /><span className="text-sm text-fg-2">No farm layout yet</span>Draw a field and optimise its layout in the Farm view; the 3D twin builds itself from the plan.</>}
           {status === 'error' && <><span className="text-sm text-alert">The 3D twin could not load</span>{error}</>}
         </div>)}
@@ -543,7 +578,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
       <div className="absolute right-2 top-2 flex items-center gap-1 rounded-md border border-line bg-bg/85 p-1 text-[10px]">
         <Palette size={11} className="ml-1 text-fg-3" />
         <Segmented<Style> size="xs" value={style} onChange={(s) => { setStyle(s); styleRef.current = s; engine.current?.restyle(s) }}
-          options={[{ value: 'lowpoly', label: 'Low-poly', title: 'Flat-shaded terrain, buildings and trees from the site analysis' }, { value: 'satellite', label: 'Satellite', title: 'The satellite photo draped on the terrain' }]} />
+          options={[{ value: 'model', label: 'Farm', title: 'The modelled farm: ground, crops, trees and buildings' }, { value: 'satellite', label: 'Satellite', title: 'The satellite photo draped on the terrain' }]} />
         <span className="mx-1 h-4 w-px bg-line" />
         <Camera size={11} className="text-fg-3" />
         <Segmented<CamMode> size="xs" value={mode} onChange={(m) => { setMode(m); engine.current?.rig.setMode(m) }}
@@ -556,23 +591,23 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
         {rosLive && <><span className="mx-1 h-4 w-px bg-line" /><button className="rounded px-1.5 py-0.5 text-fg-2 hover:bg-line" title="Webots' own camera (video stream)" onClick={() => setPhysics(true)}><Video size={11} className="mr-1 inline" />physics camera</button></>}
       </div>
       {status === 'ready' && <div className="pointer-events-none absolute left-2 top-9 z-10"><Legend compact /></div>}
-      {rts && live && status === 'ready' && <ZonesPanel className="right-2 top-12" onDraw={(p) => { if (p !== 'boundary') drawApi.current?.start(p) }} />}
-      {drawing && <div className="pointer-events-none absolute left-1/2 top-9 z-20 -translate-x-1/2 rounded-md border bg-bg/90 px-3 py-1.5 text-xs" style={{ borderColor: drawing.kind === 'keepout' ? '#f06464' : '#e2b44a' }}>
+      {rts && live && status === 'ready' && (mode === 'overview' || mode === 'top') && <ZonesPanel className="right-2 top-12" onDraw={(p) => { if (p !== 'boundary') drawApi.current?.start(p) }} />}
+      {drawing && <div className="pointer-events-none absolute left-1/2 top-12 z-20 max-w-[36%] -translate-x-1/2 rounded-md border bg-bg/90 px-3 py-1.5 text-center text-xs" style={{ borderColor: drawing.kind === 'keepout' ? '#f06464' : '#e2b44a' }}>
         Drawing a <b>{drawing.kind === 'keepout' ? 'keep-out' : 'slow'} zone</b> · {drawing.n} corner{drawing.n === 1 ? '' : 's'} · click the ground · <span className="kbd">Enter</span> or double-click to finish · <span className="kbd">Esc</span> cancels</div>}
-      {rts && dispatchArm && <div className="pointer-events-none absolute left-1/2 top-9 z-20 -translate-x-1/2 rounded-md border border-leaf-2 bg-bg/90 px-3 py-1.5 text-xs text-leaf">Click a bed section for <b>{dispatchArm.robotId}</b> · {dispatchArm.kind} <span className="kbd ml-2">Esc</span></div>}
-      {rts && !dispatchArm && hoverInfo && <div className="pointer-events-none absolute left-1/2 top-9 z-20 -translate-x-1/2 rounded-md border border-line bg-bg/90 px-2.5 py-1 font-mono text-[11px] text-fg shadow-lg">{hoverInfo}</div>}
+      {rts && dispatchArm && <div className="pointer-events-none absolute left-1/2 top-12 z-20 max-w-[36%] -translate-x-1/2 rounded-md border border-leaf-2 bg-bg/90 px-3 py-1.5 text-xs text-leaf">Click a bed section for <b>{dispatchArm.robotId}</b> · {dispatchArm.kind} <span className="kbd ml-2">Esc</span></div>}
+      {rts && !dispatchArm && !drawing && hoverInfo && <div className="pointer-events-none absolute left-1/2 top-12 z-20 -translate-x-1/2 rounded-md border border-line bg-bg/90 px-2.5 py-1 font-mono text-[11px] text-fg shadow-lg">{hoverInfo}</div>}
       {rts && <CommandBar />}
       {live && trackedRobot && status === 'ready' && !(rts && selectedCount) && (
-        <div className="absolute left-2 top-[72px] flex items-center gap-3 rounded-md border border-line bg-bg/85 px-3 py-1.5 text-[11px]">
-          <span className="h-2 w-2 rounded-full" style={{ background: ROBOT_COLOR[trackedRobot.type] ?? '#fff' }} />
+        <div className={`absolute left-2 top-[72px] flex items-center gap-3 rounded-md ${rts ? 'max-w-[calc(100%-17.5rem)] whitespace-nowrap' : ''} border border-line bg-bg/85 px-3 py-1.5 text-[11px]`}>
+          <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: ROBOT_COLOR[trackedRobot.type] ?? '#fff' }} />
           <span className="font-semibold">{trackedRobot.name}</span><span className="text-fg-3">{trackedRobot.status}</span>
           <span className="mono text-fg-2">{(liveRegistry.get(trackedRobot.id)?.speed ?? 0).toFixed(1)} m/s</span>
           <span className="mono text-fg-2">{Math.round(trackedRobot.battery_pct)}%</span>
           {trackedRobot.current_mission_id && <span className="mono text-fg-3">mission</span>}
-          <span className="flex items-center gap-1 text-fg-3"><Crosshair size={11} />{rts ? 'click a unit · right-click the ground to move it · drag or arrow keys to pan · wheel to zoom' : 'click the ground to send it there · drag to pan'}</span>
+          <span className="flex min-w-0 items-center gap-1 text-fg-3"><Crosshair size={11} className="shrink-0" /><span className="truncate">{rts ? 'click a unit · right-click the ground to move it · drag or arrow keys to pan · wheel to zoom' : 'click the ground to send it there · drag to pan'}</span></span>
         </div>)}
       {lidarOn && (mode === 'follow' || mode === 'pov') && status === 'ready' && (
-        <div className={clsx('pointer-events-none absolute right-2 flex flex-col items-end gap-1.5', rts && live ? 'top-[88px]' : 'top-12')}>
+        <div className="pointer-events-none absolute right-2 top-12 flex flex-col items-end gap-1.5">
           <canvas ref={bevRef} width={190} height={190} className="rounded-md border border-line" />
           <div className="w-[190px] rounded-md border border-line bg-bg/85 px-2 py-1.5 text-[10px]">
             <div className="mb-1 flex items-center gap-1 text-fg-3"><Radar size={10} />{scan.real ? 'LiDAR · live sensor' : 'LiDAR · simulated'} · {scan.pts} pts{scan.real ? '' : ` · ${scan.objs.length ? `${scan.objs.length} objects` : 'no objects'}`}</div>
@@ -585,7 +620,7 @@ export function Twin3D({ rts = false }: { rts?: boolean }) {
           </div>
         </div>)}
       <div className="pointer-events-none absolute bottom-2 right-2 rounded bg-bg/70 px-2 py-0.5 text-[10px] text-fg-3">
-        <span className="mono">{stats.fps} fps · {(stats.tris / 1000).toFixed(0)}k tris</span> · Imagery © Esri, Maxar, Earthstar Geographics
+        <span className="mono">{stats.fps} fps · {(stats.tris / 1000).toFixed(0)}k tris · {stats.quality}</span>{style === 'satellite' && ' · Imagery © Esri, Maxar, Earthstar Geographics'}
       </div>
     </div>
   )

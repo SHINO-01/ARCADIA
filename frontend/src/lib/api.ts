@@ -2,7 +2,7 @@ import type { AuditRow, Session, SessionUser, UserRow, ChaosConfig, ChaosPreset,
 
 const BASE = '/api'
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
+export async function req<T>(path: string, init?: RequestInit): Promise<T> {
   const res = await fetch(BASE + path, { headers: { 'Content-Type': 'application/json' }, ...init })
   if (!res.ok) {
     if (res.status === 401 && !path.startsWith('/auth/')) window.dispatchEvent(new Event('arcadia:unauthorised'))
@@ -33,6 +33,7 @@ export const api = {
   importBoundary: async (file: File) => {
     const body = new FormData(); body.append('file', file)
     const res = await fetch(`${BASE}/farms/import`, { method: 'POST', body })
+    if (res.status === 401) window.dispatchEvent(new Event('arcadia:unauthorised'))
     if (!res.ok) { let d = res.statusText; try { d = (await res.json()).detail ?? d } catch { /* ignore */ } throw new Error(typeof d === 'string' ? d : 'import failed') }
     return res.json() as Promise<{ boundary: GeoJSON.Feature<GeoJSON.Polygon>; area_m2: number; name: string; polygons_in_file: number }>
   },
@@ -52,6 +53,8 @@ export const api = {
   logout: () => post<{ ok: boolean }>('/auth/logout'),
   users: () => req<UserRow[]>('/auth/users'),
   createUser: (body: { username: string; password: string; role: string }) => post<UserRow>('/auth/users', body),
+  changePassword: (current: string, next: string) => post<{ ok: boolean }>('/auth/password', { current, new: next }),
+  updateUser: (id: string, body: { role?: string; password?: string }) => req<UserRow>(`/auth/users/${id}`, { method: 'PATCH', body: JSON.stringify(body) }),
   deleteUser: (id: string) => req<{ ok: boolean }>(`/auth/users/${id}`, { method: 'DELETE' }),
   farmStats: (id: string) => req<{ states: Record<string, number>; weeds: number; surveyed: number; avg_moisture: number }>(`/farms/${id}/stats`),
   world: (id: string) => req<unknown>(`/farms/${id}/world`),

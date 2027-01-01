@@ -19,10 +19,10 @@ env:                     # ARCADIA_* settings (see .env.example); secrets go und
   ARCADIA_TILE_CACHE: "/cache/geo"
 
 secrets:                 # rendered into a Secret; override with --set or an external secret of the same name
-  ARCADIA_SECRET_KEY: "change-me"
-  ARCADIA_ADMIN_PASSWORD: "@dm1n"
+  ARCADIA_SECRET_KEY: ""       # signs session cookies; empty = generated once and kept across upgrades. Set 32+ random
+                               # characters yourself with `helm template` or GitOps: they cannot read the old key
+  ARCADIA_ADMIN_PASSWORD: "@dm1n"   # first admin account; published in the README, so set your own for a real farm (in quotes)
   POSTGRES_PASSWORD: "arcadia"
-  POLYPIZZA_API_KEY: ""
 
 postgres:
   image: timescale/timescaledb:latest-pg17

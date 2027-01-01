@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.bridge.manager import bridge
 from app.core.db import get_session
 from app.models import Incident
 from app.schemas import Command, IncidentOut
@@ -44,13 +45,20 @@ async def recover(incident_id: str, s: AsyncSession = Depends(get_session)):
         raise HTTPException(404, "incident not found")
     if inc.state == "resolved":
         raise HTTPException(409, "already resolved")
+    if bridge.mode == "ros-connecting":     # the order would be lost, and the incident wait for its answer for ever
+        raise HTTPException(409, "no connection to the robots: try again when the link is back")
     if not inc.requires_tow:
-        # soft faults are cleared remotely (reboot the subsystem)
-        await fleet.send_command(Command(kind="clear_fault", robot_id=inc.robot_id, payload={"recharge": False}))
+        # soft faults are cleared remotely (reboot the subsystem), which would clear a breakdown of the same robot too
+        if (await s.execute(select(Incident.id).where(Incident.robot_id == inc.robot_id, Incident.requires_tow.is_(True),
+                                                      Incident.state != "resolved"))).first():
+            raise HTTPException(409, f"{inc.robot_id} has broken down as well: dispatch its tow, which clears this fault too")
         inc.state = "recovering"
         await s.commit()
+        await fleet.send_command(Command(kind="clear_fault", robot_id=inc.robot_id, payload={"recharge": False}))
         return inc
-    inc.state = "recovering"
+    if inc.state == "recovering" and inc.recovery_mission_id:   # confirmed twice, or on two screens: one tow is enough
+        return inc
+    inc.state, inc.recovery_mission_id = "recovering", None
     await s.commit()
     recovery_protocol.delay(incident_id)
     await s.refresh(inc)

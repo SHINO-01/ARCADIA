@@ -8,6 +8,7 @@ from app.models.entities import (  # noqa: F401
     Incident,
     Infrastructure,
     Mission,
+    RevokedSession,
     Robot,
     Telemetry,
     User,

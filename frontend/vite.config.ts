@@ -2,6 +2,9 @@ import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
+// the API behind the dev server: a local backend, or any running stack (ARCADIA_URL=http://localhost:8080 npx vite)
+const api = process.env.ARCADIA_URL ?? 'http://localhost:8000'
+
 export default defineConfig({
   plugins: [react(), tailwindcss()],
   // maplibre-gl ships its own worker; pre-bundling it breaks the worker URL in dev
@@ -9,8 +12,8 @@ export default defineConfig({
   server: {
     port: 5173,
     proxy: {
-      '/api': { target: 'http://localhost:8000', changeOrigin: true },
-      '/ws': { target: 'ws://localhost:8000', ws: true },
+      '/api': { target: api, changeOrigin: true },
+      '/ws': { target: api.replace(/^http/, 'ws'), ws: true },
     },
   },
   build: {

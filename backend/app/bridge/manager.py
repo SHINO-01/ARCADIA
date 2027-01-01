@@ -58,7 +58,7 @@ class BridgeManager:
         self._buffer: list[dict] = []
         self._last_fleet_push: dict[str, float] = {}
         self.stats = {"telemetry": 0, "events": 0, "commands": 0, "persisted": 0, "last_telemetry": 0.0}
-        self.towed: set[str] = set()
+        self.towed: dict[str, str] = {}      # unit -> the AGV towing it
         self.ros.on_connect = self._ros_connected
         self.ros.on_disconnect = self._ros_disconnected
 
@@ -96,6 +96,7 @@ class BridgeManager:
         if self.world:
             self.twin.load_world(self.world)
             await self._reconcile_after_twin_reset()
+            await self._send_safety()
         self.twin.start()
         log.info("Bridge running in HEADLESS twin mode")
 
@@ -108,6 +109,7 @@ class BridgeManager:
 
         from app.models import Incident, Mission, Robot
 
+        self.towed.clear()
         robots = []
         for r in self.world.get("robots", []):  # type: ignore[union-attr]
             lat, lng = self.origin.to_latlng(r["x"], r["y"]) if self.origin else (None, None)
@@ -196,24 +198,29 @@ class BridgeManager:
         await fleet.set_active_farm_id(farm.id)
         await fleet.set_fleet(robots)
         if self.mode == "headless":
+            await self.twin.stop()      # nothing moves (or breaks down) until everything is in line again
             self.twin.load_world(self.world)  # type: ignore[arg-type]
+            await self._reconcile_after_twin_reset()    # every robot starts afresh: so do its missions and incidents
+            await self._send_safety()
+            self.twin.start()
             await self._on_event(SimEvent(kind="world_loaded", payload={"source": "twin", "sections": len(self.world.get("sections") or [])}))
         elif self.ros.connected:
             await self._send_world_load()
         await self._publish_status()
 
-    async def _send_zones(self) -> None:
+    async def _send_safety(self) -> None:
+        """The zones, and an emergency stop that is still engaged: a simulator or robot that has just come up knows neither."""
         if not self.farm_id:
             return
-        from app.services.zones import zones
-        zs = await zones(self.farm_id)
-        cmd = Command(kind="zones", payload={"farm_id": self.farm_id, "zones": zs})
-        await self.dispatch_command(cmd)
+        from app.services.zones import restore
+        await self.dispatch_command(Command(kind="zones", payload={"farm_id": self.farm_id, "zones": await restore(self.farm_id)}))
+        if await fleet.is_estopped():
+            await self.dispatch_command(Command(kind="estop", payload={"by": "still engaged"}))
 
     async def _send_world_load(self) -> None:
         cmd = Command(kind="world_load", payload={"farm_id": self.farm_id, "world": self.world})
         await self.ros.publish(TOPIC_CMD, self._cmd_to_ros(cmd))
-        await self._send_zones()
+        await self._send_safety()
 
     # ------------------------------------------------------------------ commands
     async def _command_loop(self) -> None:
@@ -339,10 +346,14 @@ class BridgeManager:
     async def _on_event(self, evt: SimEvent) -> None:
         self.stats["events"] += 1
         if evt.kind == "tow_attached" and evt.payload.get("target"):
-            self.towed.add(evt.payload["target"])
-        elif evt.kind in ("tow_complete", "fault_cleared", "robot_online"):
-            self.towed.discard(evt.payload.get("target") or evt.robot_id or "")
+            self.towed[evt.payload["target"]] = evt.robot_id or ""
+        elif evt.kind in ("tow_complete", "tow_released", "fault_cleared", "robot_online"):
+            self.towed.pop(evt.payload.get("target") or evt.robot_id or "", None)
+            if evt.kind == "robot_online":      # an AGV that restarted has let go of its unit
+                self.towed = {unit: agv for unit, agv in self.towed.items() if agv != evt.robot_id}
         await events.handle_event(evt, self.farm_id)
+        if evt.kind == "robot_online" and self.mode == "ros":
+            await self._send_safety()
 
     async def _persist_loop(self) -> None:
         last_status = 0.0

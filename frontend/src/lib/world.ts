@@ -1,16 +1,6 @@
 /** Agronomic world model: types and API (backend app/api/world.py, app/api/farms.py setup endpoints). */
-const BASE = '/api'
+import { req } from './api'
 
-async function req<T>(path: string, init?: RequestInit): Promise<T> {
-  const res = await fetch(BASE + path, { headers: { 'Content-Type': 'application/json' }, ...init })
-  if (!res.ok) {
-    let detail: unknown = res.statusText
-    try { detail = (await res.json()).detail ?? detail } catch { /* ignore */ }
-    if (Array.isArray(detail)) detail = detail.slice(0, 3).map((d: { loc?: unknown[]; msg?: string }) => `${(d.loc ?? []).slice(1).join('.')}: ${d.msg}`).join(' · ')
-    throw new Error(typeof detail === 'string' ? detail : `Request failed (${res.status})`)
-  }
-  return res.json() as Promise<T>
-}
 const post = <T,>(path: string, body?: unknown) => req<T>(path, { method: 'POST', body: body === undefined ? undefined : JSON.stringify(body) })
 
 export interface Q { p10: number; p50: number; p90: number }

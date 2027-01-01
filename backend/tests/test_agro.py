@@ -138,6 +138,16 @@ def test_monte_carlo_forecast_quantiles(world, climate):
     assert 0 < q["p10"] <= q["p50"] <= q["p90"]
 
 
+@pytest.mark.parametrize("lat", [36.7, 52.0])
+def test_autumn_sown_wheat_ripens_within_the_forecast(world, lat):
+    d, soil, area = world
+    clim = cl.fit(cl.synthetic_history(lat, 1), lat, 5.0, 40.0, "synthetic")
+    m = FieldModel(soil.sec, area, ["wheat"] * len(area), seed=1)
+    m.sow(np.arange(m.n))
+    f = season(m, WeatherGenerator(clim, 1, 9), date(2030, 10, 1), E=6)
+    assert f["yield_t_ha"]["p50"] > 1 and f["maturity_date"]      # a 260-day horizon used to report 0 t/ha
+
+
 def test_adaptive_layout_splits_a_chevron_field():
     # two long arms 60 degrees apart: one bed direction cannot suit both
     from shapely import affinity

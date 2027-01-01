@@ -19,12 +19,16 @@ from app.agro.model import RIPE, SOWN, FieldModel
 from app.agro.weather import WeatherGenerator
 
 
+# Long enough for autumn-sown wheat in a cool climate (over 320 days); the loop stops once all is ripe.
+SEASON_MAX_DAYS = 400
+
+
 def _q(x, qs=(10, 50, 90)):
     return {f"p{q}": round(float(np.percentile(x, q)), 2) for q in qs}
 
 
 def season(model: FieldModel, gen: WeatherGenerator, today: date, scenarios: list[dict] | None = None, E: int = 40,
-           max_days: int = 260, seed: int = 0) -> dict:
+           max_days: int = SEASON_MAX_DAYS, seed: int = 0) -> dict:
     m = model.fork(E, seed)
     g = gen.fork(E, seed + 1)
     s = m.s

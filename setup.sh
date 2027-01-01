@@ -11,12 +11,12 @@
 #
 # Options
 #   --full              also install native ROS 2 + Webots and build the robotics workspace
-#                       (Ubuntu x86-64; asks for sudo), then start it with `make sim`
+#                       (Ubuntu 26.04 x86-64; asks for sudo), then start it with `make sim`
 #   --sim-agent         with --full: install the sim agent, so `docker compose up -d` / `down` also
 #                       start and stop the simulation (systemd user service; off by default)
 #   --cloud             server mode: headless twin only, databases bound to localhost
 #   --tunnel            publish the dashboard through a free Cloudflare quick tunnel (random https URL)
-#   --tunnel-token TOK  publish through your own named Cloudflare tunnel (your domain)
+#   --tunnel-token TOK  publish through your own named Cloudflare tunnel (your domain -> http://caddy:8088)
 #   --demo              create, analyse, plan and activate a demo farm
 #   --no-auth           open dashboard without a sign-in (default: sign-in required, demo account Admin / @dm1n)
 #   --port N            dashboard port (default 8080, or the next free one)
@@ -42,7 +42,7 @@ while [[ $# -gt 0 ]]; do
     --branch) BRANCH="${2:?--branch needs a name}"; shift ;;
     --project) PROJECT="${2:?--project needs a name}"; shift ;;
     -y|--yes) YES=1 ;;
-    -h|--help) sed -n '2,25p' "${BASH_SOURCE[0]:-$0}" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,26p' "${BASH_SOURCE[0]:-$0}" 2>/dev/null | sed 's/^# \{0,1\}//'; exit 0 ;;
     *) echo "unknown option: $1 (try --help)" >&2; exit 2 ;;
   esac
   shift
@@ -95,7 +95,8 @@ cd "$ROOT"
 note "project: $ROOT"
 [[ -n "$PROJECT" ]] && export COMPOSE_PROJECT_NAME="$PROJECT"
 # Never take over another ARCADIA install that runs under the same compose project name
-proj="${COMPOSE_PROJECT_NAME:-$(sed -n 's/^name:[[:space:]]*//p' docker-compose.yml | head -1)}"
+proj="${COMPOSE_PROJECT_NAME:-$(sed -n 's/^COMPOSE_PROJECT_NAME=//p' .env 2>/dev/null | tail -1 || true)}"
+proj="${proj:-$(sed -n 's/^name:[[:space:]]*//p' docker-compose.yml | head -1)}"
 other="$("${DOCKER[@]}" ps --filter "label=com.docker.compose.project=${proj}" --format '{{.Label "com.docker.compose.project.working_dir"}}' | sort -u | grep -vx "$ROOT" || true)"
 [[ -z "$other" ]] || die "an ARCADIA stack from ${other} is already running as project '${proj}'. Stop it (docker compose down there) or install side by side with --project NAME"
 
@@ -108,7 +109,11 @@ if [[ ! -f .env ]]; then
   cp .env.example .env
   setenv POSTGRES_PASSWORD "$(head -c 18 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 fi
-grep -q "^ARCADIA_SECRET_KEY=" .env || setenv ARCADIA_SECRET_KEY "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
+# so that docker compose, make and scripts/backup.sh in this folder mean this install, not the default one
+[[ -n "$PROJECT" ]] && setenv COMPOSE_PROJECT_NAME "$PROJECT"
+# a missing, short or published key would let anyone forge a sign-in
+secret=$(sed -n 's/^ARCADIA_SECRET_KEY=//p' .env | tail -1)
+[[ ${#secret} -ge 32 && "$secret" != *change-me* ]] || setenv ARCADIA_SECRET_KEY "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"
 grep -q "^ARCADIA_ADMIN_USER=" .env || setenv ARCADIA_ADMIN_USER Admin
 grep -q "^ARCADIA_ADMIN_PASSWORD=" .env || setenv ARCADIA_ADMIN_PASSWORD '@dm1n'
 setenv ARCADIA_AUTH_REQUIRED $([[ $AUTH -eq 1 ]] && echo true || echo false)
@@ -131,7 +136,7 @@ PROFILES=()
 
 # ---------------------------------------------------------------------------- start
 step "Building and starting the web stack (first run takes a few minutes)"
-"${DOCKER[@]}" compose "${PROFILES[@]}" up -d --build
+"${DOCKER[@]}" compose ${PROFILES[@]+"${PROFILES[@]}"} up -d --build
 URL="http://localhost:${HTTP_PORT:-8080}"
 printf "    waiting for the API"
 for _ in $(seq 1 120); do
@@ -154,7 +159,7 @@ fi
 # ---------------------------------------------------------------------------- robotics (native)
 if [[ $FULL -eq 1 ]]; then
   [[ "$OS" == "Linux" && "$ARCH" == "x86_64" ]] || die "--full needs Linux x86-64 (Webots has no official ARM build)"
-  have apt-get || die "--full needs an apt-based distribution (Ubuntu)"
+  grep -qs '^UBUNTU_CODENAME=resolute' /etc/os-release || die "--full needs Ubuntu 26.04: ROS 2 Lyrical has no packages for other releases. The web stack is running and works without it"
   step "Installing ROS 2 (sudo)"
   sudo bash robotics/scripts/install_ros2_apt.sh
   step "Installing Webots (user space, ~/opt/webots)"
@@ -182,9 +187,9 @@ echo
 step "ARCADIA is running"
 echo "    dashboard   ${B}${URL}${N}"
 [[ -n "$PUBLIC" ]] && echo "    public      ${B}${PUBLIC}${N}   (Cloudflare quick tunnel, changes on restart)"
-[[ -n "$TOKEN" ]] && echo "    public      your Cloudflare tunnel hostname"
+[[ -n "$TOKEN" ]] && echo "    public      your Cloudflare tunnel hostname (its service address in the Cloudflare dashboard: http://caddy:8088)"
 echo "    API docs    ${URL}/api/docs"
-if [[ $AUTH -eq 1 ]]; then echo "    sign-in     $(sed -n 's/^ARCADIA_ADMIN_USER=//p' .env) / $(sed -n 's/^ARCADIA_ADMIN_PASSWORD=//p' .env)   (the demo account; add real accounts in Alerts -> Users)"; fi
+if [[ $AUTH -eq 1 ]]; then echo "    sign-in     $(sed -n 's/^ARCADIA_ADMIN_USER=//p' .env) / $(sed -n 's/^ARCADIA_ADMIN_PASSWORD=//p' .env)   (the published demo account; change its password in Alerts -> Users before sharing the address)"; fi
 if [[ $FULL -eq 1 && $AGENT -eq 1 ]] && systemctl --user is-active --quiet arcadia-sim 2>/dev/null; then
   echo "    simulator   starts with the stack (sim agent); logs: make sim-agent-logs"
 elif [[ $FULL -eq 1 ]]; then echo "    simulator   cd $ROOT && make sim      (Webots + ROS 2; the dashboard switches to it)"

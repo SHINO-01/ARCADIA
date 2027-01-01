@@ -7,6 +7,8 @@ import time
 import uuid
 from typing import Any
 
+from redis.exceptions import WatchError
+
 from app.core.redis import (
     CH_COMMANDS, CH_DASHBOARD, KEY_ACTIVE_FARM, KEY_DISPATCH_PAUSED, KEY_ESTOP, KEY_FLEET, get_redis, get_sync_redis,
 )
@@ -29,15 +31,26 @@ async def get_robot(robot_id: str) -> dict | None:
 
 
 async def update_robot(robot_id: str, broadcast: bool = True, **fields) -> dict:
-    r = get_redis()
-    raw = await r.hget(KEY_FLEET, robot_id)
-    state = json.loads(raw) if raw else {"id": robot_id}
-    state.update(fields)
-    state["updated"] = time.time()
-    await r.hset(KEY_FLEET, robot_id, _dumps(state))
+    """Merge `fields` into the robot's entry. Tried again when somebody else wrote in between: telemetry
+    once put a fault back that had just been cleared."""
+    async with get_redis().pipeline() as p:
+        while True:
+            try:
+                await p.watch(KEY_FLEET)
+                state = _merged(robot_id, await p.hget(KEY_FLEET, robot_id), fields)
+                p.multi()
+                p.hset(KEY_FLEET, robot_id, _dumps(state))
+                await p.execute()
+                break
+            except WatchError:
+                continue
     if broadcast:
         await publish_dashboard({"t": "fleet", "robot": state})
     return state
+
+
+def _merged(robot_id: str, raw: str | None, fields: dict) -> dict:
+    return {**(json.loads(raw) if raw else {"id": robot_id}), **fields, "updated": time.time()}
 
 
 async def set_fleet(robots: list[dict]) -> None:
@@ -110,12 +123,17 @@ def sync_get_fleet() -> dict[str, dict]:
 
 
 def sync_update_robot(robot_id: str, broadcast: bool = True, **fields) -> dict:
-    r = get_sync_redis()
-    raw = r.hget(KEY_FLEET, robot_id)
-    state = json.loads(raw) if raw else {"id": robot_id}
-    state.update(fields)
-    state["updated"] = time.time()
-    r.hset(KEY_FLEET, robot_id, _dumps(state))
+    with get_sync_redis().pipeline() as p:
+        while True:
+            try:
+                p.watch(KEY_FLEET)
+                state = _merged(robot_id, p.hget(KEY_FLEET, robot_id), fields)
+                p.multi()
+                p.hset(KEY_FLEET, robot_id, _dumps(state))
+                p.execute()
+                break
+            except WatchError:
+                continue
     if broadcast:
         sync_publish_dashboard({"t": "fleet", "robot": state})
     return state

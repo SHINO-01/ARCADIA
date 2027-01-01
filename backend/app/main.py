@@ -6,6 +6,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.exc import SQLAlchemyError
 
 from app.api import chaos, farms, fleet, incidents, missions, telemetry, world
 from app.bridge.manager import bridge
@@ -82,19 +83,25 @@ app.add_middleware(CORSMiddleware, allow_origins=settings.cors_origins.split(","
 
 from app.api import audit as audit_api, auth as auth_api, ops as ops_api, zones as zones_api  # noqa: E402
 from app.services.audit import AuditMiddleware  # noqa: E402
-from app.core.auth import COOKIE, role_allows, verify_session  # noqa: E402
+from app.core.auth import COOKIE, resolve, role_allows  # noqa: E402
 from starlette.middleware.base import BaseHTTPMiddleware  # noqa: E402
 from starlette.responses import JSONResponse  # noqa: E402
 
-OPEN_PATHS = ("/api/auth/login", "/api/auth/session", "/api/health", "/api/ready", "/api/metrics", "/api/docs", "/api/openapi.json")
+OPEN_PATHS = ("/api/auth/login", "/api/auth/session", "/api/health", "/api/ready", "/api/metrics", "/api/docs", "/api/openapi.json", "/api/auth/check")
 
 
 class AuthMiddleware(BaseHTTPMiddleware):
     """Reads the session cookie into request.state.user; enforces login and roles when required."""
     async def dispatch(self, request, call_next):
-        request.state.user = verify_session(request.cookies.get(COOKIE))
         path = request.url.path
-        if settings.auth_required and path.startswith("/api") and not path.startswith(OPEN_PATHS):
+        try:
+            request.state.user = await resolve(request.cookies.get(COOKIE))
+        except (SQLAlchemyError, OSError):      # cannot check the session: refuse rather than trust the cookie
+            log.exception("session check failed")
+            request.state.user = None
+            if settings.auth_required and path.startswith("/api") and path not in OPEN_PATHS:
+                return JSONResponse({"detail": "sign-in cannot be checked: the database is unavailable"}, status_code=503)
+        if settings.auth_required and path.startswith("/api") and path not in OPEN_PATHS:
             user = request.state.user
             if user is None:
                 return JSONResponse({"detail": "login required"}, status_code=401)

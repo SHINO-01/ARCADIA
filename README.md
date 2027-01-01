@@ -8,51 +8,66 @@ through the robots' own eyes.
 
 [![Open in GitHub Codespaces](https://github.com/codespaces/badge.svg)](https://codespaces.new/SHINO-01/ARCADIA?quickstart=1)
 
-![The farm as an RTS map: beds, rows, lanes, the fleet with its markers](docs/media/hero-operations.png)
+![A flight over the farm: the map, a rover driving between the crop beds, the drone's own view](docs/media/00-overview.webp)
 
 *North Field, Madera County, California: 16 ha drawn on the map, 477 crop-bed sections, five robots.
-Everything after the first step is this 3D view, built in the browser from the farm's own data.*
+Everything after the first step is this 3D view. Every plant, tree, building and robot in it is generated
+in code in the browser: there are no model or texture files. [Video](docs/media/00-overview.mp4)*
 
 ## See it work
 
-Every feature, start to finish. Each clip is a GIF; the link beside it is the full-quality video.
+Every feature, start to finish. Each clip plays by itself; the link beside it is the full-quality video.
+Most are filmed in the simulation sandbox, fast-forwarded until a crop stands in the beds.
 
 **Getting in and setting up a farm**
 
 | | |
 |---|---|
-| ![Sign in](docs/media/01-sign-in.gif) **Sign in.** Accounts with viewer / operator / admin roles; every action is written to the audit log with who did it. The demo account is Admin / @dm1n. [Video](docs/media/01-sign-in.mp4) | ![Farm wizard](docs/media/15-farm-wizard.gif) **Draw a field.** The only time you see a map: outline the boundary (or import a GeoJSON / KML / Shapefile), name it, and the site analysis starts: satellite imagery for roads, buildings, trees and water; real elevations to confirm it is flat farmland; ten years of weather; the soil. (2× speed.) [Video](docs/media/15-farm-wizard.mp4) |
-| ![Layout and crop](docs/media/15b-layout-and-crop.gif) **Lay it out, pick the crop.** The adaptive layout: beds, tramlines, headland and lanes round every obstacle, scored out of 100 before it goes live, shown straight away in 3D. Then every crop is simulated for a whole season on this soil and climate and ranked by yield, margin and risk. (2× speed.) [Video](docs/media/15b-layout-and-crop.mp4) | ![Farm live](docs/media/02-farm-live.gif) **Go live.** The farm runs on real time, one second per second, with the real sun; the Farm view keeps the finished wizard and the field in 3D. [Video](docs/media/02-farm-live.mp4) |
+| ![Sign in](docs/media/01-sign-in.webp) **Sign in.** Accounts with viewer / operator / admin roles; every action is written to the audit log with who did it. The demo account is Admin / @dm1n. (Loading the farm is 6× speed.) [Video](docs/media/01-sign-in.mp4) | ![Farm wizard](docs/media/15-farm-wizard.webp) **Draw a field.** The only time you see a map: outline the boundary (or import a GeoJSON / KML / Shapefile), name it, and the site analysis starts: satellite imagery for roads, buildings, trees and water; real elevations to confirm it is flat farmland; ten years of weather; the soil (a typical loam when the soil service is down). (2× speed.) [Video](docs/media/15-farm-wizard.mp4) |
+| ![Layout and crop](docs/media/15b-layout-and-crop.webp) **Lay it out, pick the crop.** The adaptive layout: beds, tramlines, headland and lanes round every obstacle, scored out of 100 before it goes live, shown straight away in 3D. Then every crop is simulated for a whole season on this soil and climate and ranked by yield, margin and risk. (2× speed, the optimiser 8×.) [Video](docs/media/15b-layout-and-crop.mp4) | ![Farm live](docs/media/02-farm-live.webp) **Go live.** The finished wizard stays beside the field in 3D. A live farm runs on real time, one second per second, with the real sun; this clip is from the sandbox, where the crop already stands. [Video](docs/media/02-farm-live.mp4) |
 
 **Running the farm**
 
 | | |
 |---|---|
-| ![Operations map](docs/media/03-operations-map.gif) **The map.** An RTS camera locked to the farm: drag, arrow keys or the screen edge to pan, wheel to zoom, never a horizon. Dark tilled beds, green crop rows at the crop's real spacing, tan lanes, the yard, the hedgerow. [Video](docs/media/03-operations-map.mp4) | ![RTS orders](docs/media/04-rts-orders.gif) **Give orders.** Click a unit, right-click the ground to send it there; shift+right-click lays waypoints, Patrol loops them. Ground robots only ever drive on the lanes. [Video](docs/media/04-rts-orders.mp4) |
-| ![Task on a bed](docs/media/05-task-on-bed.gif) **A task on a bed.** Arm Sow, Fertilise, Weed, Spray or Harvest and drop it on a bed section; the dispatcher plans the on-track route and the work pass. [Video](docs/media/05-task-on-bed.mp4) | ![Keep-out zone](docs/media/06-keepout-zone.gif) **Keep-out zones.** Click the corners on the ground, Enter to close. Routes go round it, the robots refuse to enter it, and a slow zone caps their speed. [Video](docs/media/06-keepout-zone.mp4) |
-| ![Emergency stop](docs/media/07-estop.gif) **Emergency stop.** One button halts every robot and blocks dispatch until it is released. [Video](docs/media/07-estop.mp4) | ![Breakdown and tow](docs/media/11-chaos-recovery.gif) **When a robot breaks.** A jammed motor strands Gaia in the field. The dashboard asks the operator; on confirmation Atlas, the logistics vehicle, wakes up, drives the lanes to Gaia, winches it and tows it to the repair station. (4× speed.) [Video](docs/media/11-chaos-recovery.mp4) |
+| ![Operations map](docs/media/03-operations-map.webp) **The map.** An RTS camera locked to the farm: drag, arrow keys or the screen edge to pan, wheel to zoom, never a horizon. Tilled beds with every row at the crop's real spacing, grass between them, wheel tracks on the lanes, the yard, the hedgerows, all moving in the wind. [Video](docs/media/03-operations-map.mp4) | ![RTS orders](docs/media/04-rts-orders.webp) **Give orders.** Click a unit, right-click the ground to send it there; shift+right-click lays waypoints, Patrol loops them. Ground robots only ever drive on the lanes. (2× speed.) [Video](docs/media/04-rts-orders.mp4) |
+| ![Task on a bed](docs/media/05-task-on-bed.webp) **A task on a bed.** Arm Sow, Fertilise, Weed, Spray or Harvest and drop it on a bed section; the dispatcher plans the on-track route and the work pass. [Video](docs/media/05-task-on-bed.mp4) | ![Keep-out zone](docs/media/06-keepout-zone.webp) **Keep-out zones.** Click the corners on the ground, Enter to close. Routes go round it, the robots refuse to enter it, and a slow zone caps their speed. Here the lane is blocked, so Gaia takes the next one and comes back to it on the far side. (The drive is 8× speed.) [Video](docs/media/06-keepout-zone.mp4) |
+| ![Emergency stop](docs/media/07-estop.webp) **Emergency stop.** One button halts every robot and blocks dispatch until it is released. [Video](docs/media/07-estop.mp4) | ![Breakdown and tow](docs/media/11-chaos-recovery.webp) **When a robot breaks.** A jammed motor strands Gaia in the field. The dashboard asks the operator; on confirmation Atlas, the logistics vehicle, wakes up, drives the lanes to Gaia, hitches it and tows it to the repair station. (6× speed.) [Video](docs/media/11-chaos-recovery.mp4) |
 
 **Seeing what the robots see**
 
 | | |
 |---|---|
-| ![Cameras](docs/media/08-twin-cameras.gif) **Four cameras.** Map, top, a chase camera behind any unit, and the robot's own point of view. [Video](docs/media/08-twin-cameras.mp4) | ![LiDAR](docs/media/09-lidar.gif) **LiDAR.** The rover's scan around it, a bird's-eye panel, and every bed section, tree, building and robot detected as its own object. A real `PointCloud2` from a robot draws here in place of the simulated one. [Video](docs/media/09-lidar.mp4) |
+| ![Cameras](docs/media/08-twin-cameras.webp) **Four cameras.** Map, top, a chase camera behind any unit, and the robot's own point of view. [Video](docs/media/08-twin-cameras.mp4) | ![LiDAR](docs/media/09-lidar.webp) **LiDAR.** The rover's scan around it, a bird's-eye panel, and every bed section, tree, building and robot detected as its own object. A real `PointCloud2` from a robot draws here in place of the simulated one. [Video](docs/media/09-lidar.mp4) |
+
+![Operations: the fleet list beside the 3D farm](docs/media/hero-operations.jpg)
+
+*Operations: the fleet on the left, the farm on the right.*
+
+![Following a rover between the beds](docs/media/hero-twin.jpg)
+
+*The chase camera behind Gaia, with the LiDAR panel.*
+
+![Maize, wheat, soybean and tomato](docs/media/crops.jpg)
+
+*The four crops ARCADIA can grow, each drawn at its own row spacing: maize and ripe wheat above, soybean
+and ripe tomato below.*
 
 **The agronomy and the records**
 
 | | |
 |---|---|
-| ![World model](docs/media/10-world-model.gif) **What if a drought hits?** Weather, soil water, crop stages, campaigns and the yield forecast. In the sandbox you fast-forward whole seasons and inject droughts, heatwaves, frost, storms, pests or an irrigation failure; nothing there touches the real-time farm. [Video](docs/media/10-world-model.mp4) | ![Alerts, audit, users](docs/media/12-alerts-audit-users.gif) **Alerts, audit log, accounts.** Statistical anomalies, robot incidents, the chaos engine, the event feed, who did what, and (for admins) user accounts. [Video](docs/media/12-alerts-audit-users.mp4) |
-| ![Import and export](docs/media/13-import-export.gif) **Field data in and out.** Import a boundary from GeoJSON, KML or a zipped Shapefile; export the farm as GeoJSON and the as-applied record as CSV. [Video](docs/media/13-import-export.mp4) | ![Analytics](docs/media/14-analytics.gif) **Numbers.** Harvest totals, water balance, energy, fleet statistics and the season's daily records. [Video](docs/media/14-analytics.mp4) |
+| ![World model](docs/media/10-world-model.webp) **What if a drought hits?** Weather, soil water, crop stages, campaigns and the yield forecast. In the sandbox you fast-forward whole seasons and inject droughts, heatwaves, frost, storms, pests or an irrigation failure; nothing there touches the real-time farm. Here the rain stops and the irrigation pump fails with it. (4× speed.) [Video](docs/media/10-world-model.mp4) | ![Alerts, audit, users](docs/media/12-alerts-audit-users.webp) **Alerts, audit log, accounts.** A fault raises an incident, the operator resets it remotely. Statistical anomalies, the chaos engine, the event feed, who did what, and (for admins) user accounts. [Video](docs/media/12-alerts-audit-users.mp4) |
+| ![Import and export](docs/media/13-import-export.webp) **Field data in and out.** Import a boundary from GeoJSON, KML or a zipped Shapefile; export the farm as GeoJSON and the as-applied record as CSV. [Video](docs/media/13-import-export.mp4) | ![Analytics](docs/media/14-analytics.webp) **Numbers.** Crop growth and water balance day by day, harvest totals, energy, fleet statistics and the dispatch queue. [Video](docs/media/14-analytics.mp4) |
 
-![Farm setup](docs/media/setup-wizard.png)
+![Farm setup](docs/media/setup-wizard.jpg)
 
 *The five-step setup: boundary, site analysis, adaptive layout, crop, go live.*
 
 ## How it works, in five steps
 
-1. **Draw the field.** Search for a place on the satellite map and draw the boundary. Any shape, any
-   size.
+1. **Draw the field.** Search for a place on the satellite map and draw the boundary. Any shape,
+   from 0.2 to 200 hectares.
 2. **Read the land.** ARCADIA finds the roads, buildings, trees and water already there from the
    satellite image (classic image processing, no neural network), checks the real elevations so you
    know the field is flat farmland and not a housing estate, and fetches ten years of real weather
@@ -69,7 +84,9 @@ Every feature, start to finish. Each clip is a GIF; the link beside it is the fu
    works alongside them so a big field still gets planted on time.
 
 Everything you see in the 3D view is drawn in your browser from the farm's own data: no video stream,
-no game engine download, about 55 000 triangles, so it runs on a laptop with integrated graphics.
+no game engine and no model files to download. The scene draws one to three million triangles and holds
+about 60 frames a second on a laptop with integrated graphics (measured on an Intel UHD at 1440 × 900); on a
+slower machine it lowers its own detail.
 With Webots installed, the same robots run in a physics simulation (wheels, torque, LiDAR, batteries)
 and the dashboard switches to it automatically.
 
@@ -93,16 +110,16 @@ and the dashboard switches to it automatically.
    and send the link; the sign-in stays on. The port goes back to private whenever the codespace
    restarts.
 
-**On your own machine** (Docker; Linux, macOS or Windows):
+**On your own machine** (Docker; Linux, macOS, or Windows inside WSL 2; `--demo` also needs Python 3):
 
 ```bash
 git clone https://github.com/SHINO-01/ARCADIA.git && ARCADIA/setup.sh --demo
 ```
 
-then open http://localhost:8080. Add `--full` on an Ubuntu x86-64 desktop to install the physics
-simulator too (ROS 2 + Webots), and `--tunnel` for a free public https address.
+then open the address it prints at the end (http://localhost:8080, or the next free port). Add `--full`
+on an Ubuntu 26.04 x86-64 desktop to install the physics simulator too (ROS 2 + Webots), and `--tunnel` for a free public https address.
 
-Day to day: `docker compose up -d` starts it, `docker compose down` stops it, `make sim` starts the
+Day to day, inside the `ARCADIA` folder: `docker compose up -d` starts it, `docker compose down` stops it, `make sim` starts the
 physics simulator. The full operator's guide is in [SETUP.md](SETUP.md).
 
 ## What is inside
@@ -113,7 +130,7 @@ physics simulator. The full operator's guide is in [SETUP.md](SETUP.md).
 | **Adaptive layout** | Controlled-traffic farming: beds, tramlines, headland, alleys, service lanes around obstacles, yard pads. Orientation optimised per zone; a connectivity repair guarantees every bed is reachable. |
 | **World model** | Daily weather generator, FAO-56 soil-water balance per bed section, crop growth, nitrogen, weeds, disease, heat/frost/drought damage, statistical anomaly detection, Monte Carlo yield forecasts. Real-time twin plus a fast-forward sandbox. |
 | **Fleet** | Helios (scout drone), Gaia (seeder), Aegis (crop care), Ceres (harvester), Atlas (logistics and towing). Robots only ever drive on the lanes; harvest is the one pass down a bed. Two robots active at a time on a laptop. |
-| **Dashboard** | React. The satellite map for drawing the field, then the 3D farm for everything else: RTS-style unit control, keep-out and slow zones drawn on the ground, Poly Pizza models for crops, trees, buildings, yard and robots, overview / top / follow / robot POV cameras with a simulated LiDAR, world model, alerts, analytics. |
+| **Dashboard** | React. The satellite map for drawing the field, then the 3D farm for everything else: RTS-style unit control, keep-out and slow zones drawn on the ground, crops, trees, buildings, yard and robots generated in code, overview / top / follow / robot POV cameras with a simulated LiDAR, world model, alerts, analytics. |
 | **Field data** | Boundaries in from GeoJSON, KML/KMZ or zipped Shapefiles; the farm out as GeoJSON and the as-applied record as CSV. |
 | **Safety and identity** | Fleet emergency stop, keep-out zones that routing and the robots themselves respect, slow zones, an audit log of every action with who did it, and a sign-in with viewer / operator / admin roles (on by default; demo account Admin / @dm1n). |
 | **Simulators** | Webots + ROS 2 (physics, native) or the built-in headless twin (anywhere, including Codespaces). Same commands, telemetry and events for both. |
@@ -133,8 +150,9 @@ wheel, read [docs/ENGINEERING.md](docs/ENGINEERING.md); its animated system diag
   the vendor guide.
 * Perception is mocked: the drone "sees" a bed when it flies over it, and the measurements are the
   model's truth plus sensor noise. There is no image recognition.
-* The 3D models are low-poly Poly Pizza assets (`node frontend/scripts/fetch_models.mjs` with a free
-  Poly Pizza key downloads them; a plain stand-in shows where one is missing).
+* The 3D farm is drawn from code: plants, trees, buildings, robots, ground and sky are generated in the
+  browser, with no model or texture files. The buildings outside the field stand where the satellite
+  image shows them, but their looks are invented.
 * Sign-in is optional (`ARCADIA_AUTH_REQUIRED`). Without it, share a Codespace port as private.
 
 ## Credits
@@ -143,3 +161,9 @@ Satellite imagery © Esri, Maxar, Earthstar Geographics. Weather from ERA5 via O
 SoilGrids. Place search by OpenStreetMap Nominatim. Simulation ideas borrowed from
 [sim-env-builder](https://github.com/YangLiu68/sim-env-builder) (MIT): poses over a WebSocket into a
 browser viewer, robot POV cameras, a scene quality score.
+
+## Licence
+
+ARCADIA is released under the [MIT licence](LICENSE). The satellite imagery, weather, soil and map data
+belong to the providers credited above and keep their own terms, including where they appear in the
+pictures and clips. The bundled [nlohmann/json](https://github.com/nlohmann/json) header is also MIT.

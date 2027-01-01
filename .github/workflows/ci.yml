@@ -17,7 +17,15 @@ jobs:
       - name: Lint
         run: docker run --rm arcadia-backend:ci sh -c "python -m ruff --version >/dev/null 2>&1 && python -m ruff check app --select F,E9 || pip install -q ruff && ruff check app --select F,E9"
       - name: Tests
-        run: docker run --rm -v "$PWD/backend/tests:/app/tests:ro" arcadia-backend:ci python -m pytest -q -p no:cacheprovider tests
+        run: |
+          docker network create ci
+          docker run -d --name pg --network ci -e POSTGRES_USER=arcadia -e POSTGRES_PASSWORD=arcadia -e POSTGRES_DB=arcadia timescale/timescaledb:latest-pg17
+          docker run -d --name redis --network ci redis:7-alpine
+          # the image restarts the server once while initialising: wait for the real one, over TCP
+          for _ in $(seq 60); do docker exec pg pg_isready -h 127.0.0.1 -U arcadia -d arcadia && break; sleep 1; done
+          docker run --rm --network ci -v "$PWD/backend/tests:/app/tests:ro" \
+            -e ARCADIA_TEST_STACK=1 -e ARCADIA_DATABASE_URL=postgresql+asyncpg://arcadia:arcadia@pg:5432/arcadia -e ARCADIA_REDIS_URL=redis://redis:6379/9 \
+            arcadia-backend:ci sh -c "alembic upgrade head && python -m pytest -q -p no:cacheprovider tests"
 
   frontend:
     name: Frontend typecheck and lint
@@ -48,7 +56,13 @@ jobs:
       - name: Syntax-check the Python controllers and the launch file
         run: |
           python3 -m py_compile robotics/ros2_ws/src/arcadia_sim/arcadia_sim/*.py robotics/ros2_ws/src/arcadia_robot_adapter/arcadia_robot_adapter/*.py robotics/ros2_ws/src/arcadia_bringup/launch/*.py
-      - name: Build the message package
+      - name: Build the message, simulation and robot adapter packages
         run: |
           . /opt/ros/jazzy/setup.sh
-          cd robotics/ros2_ws && colcon build --packages-select arcadia_msgs arcadia_robot_adapter --event-handlers console_cohesion+
+          cd robotics/ros2_ws && colcon build --packages-select arcadia_msgs arcadia_sim arcadia_robot_adapter --event-handlers console_cohesion+
+      - name: Test the robot nodes (stubbed Webots API, real rclpy)
+        run: |
+          . /opt/ros/jazzy/setup.sh
+          apt-get update -qq && apt-get install -y -qq python3-pytest ros-jazzy-sensor-msgs-py ros-jazzy-diagnostic-updater ros-jazzy-tf2-ros
+          . robotics/ros2_ws/install/setup.sh
+          python3 -m pytest -q robotics/tests

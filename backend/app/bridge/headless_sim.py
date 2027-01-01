@@ -64,6 +64,7 @@ class RobotSim:
     home: str
     spec: dict
     active: bool = True
+    leaving: set = field(default_factory=set)     # keep-out zones it was reset in: it may drive out of them
     heading: float = 0.0
     speed: float = 0.0
     battery_pct: float = 100.0
@@ -83,6 +84,9 @@ class RobotSim:
     @property
     def is_uav(self) -> bool:
         return self.type == "scout_uav"
+
+
+TOW_GAP = 2.6      # metres between the centres of the tow vehicle and its unit (the same in the Webots supervisor)
 
 
 class HeadlessTwin:
@@ -127,10 +131,7 @@ class HeadlessTwin:
                                           length=c.get("length", 10.0), width=c.get("width", 4.0)) for c in world.get("sections", [])}
         self.wet_tracks = False
         self.hazards = list(world.get("hazards", []))
-        self.net = None
-        if world.get("tracks"):
-            from app.services.track_network import TrackNetwork
-            self.net = TrackNetwork(world["tracks"])
+        self._plan_net()
         self.infra = {i["id"]: i for i in world["infrastructure"]}
         self.robots = {
             r["id"]: RobotSim(id=r["id"], type=r["type"], x=r["x"], y=r["y"], z=r["z"], home=r["home"],
@@ -141,6 +142,13 @@ class HeadlessTwin:
         self.sim_time = 0.0
         log.info("Headless twin loaded world: %d sections, %d hazards, %d robots", len(self.sections), len(self.hazards),
                  len(self.robots))
+
+    def _plan_net(self) -> None:
+        """The tracks a robot may use when it finds its own way: without the stretches in a keep-out zone."""
+        from app.services.dispatcher import _network_without
+        from app.services.zones import keepout_polygons
+        tracks = (self.world or {}).get("tracks")
+        self.net = _network_without(tracks, keepout_polygons(self.zones)) if tracks else None
 
     # ------------------------------------------------------------- commands
     async def handle_command(self, cmd: Command) -> None:
@@ -162,8 +170,15 @@ class HeadlessTwin:
             self.wet_tracks = bool(cmd.payload.get("wet_tracks", False))
             return
         if cmd.kind == "zones":
-            from shapely.geometry import Polygon
-            self.zones = [{**z, "poly": Polygon(z["xy"])} for z in cmd.payload.get("zones", []) if len(z.get("xy", [])) >= 3]
+            from shapely.ops import unary_union
+
+            from app.services.zones import outline
+            self.zones = [{**z, "poly": unary_union(outline(z["xy"]))} for z in cmd.payload.get("zones", []) if outline(z.get("xy", []))]
+            self._plan_net()
+            for rb in self.robots.values():
+                own = str((rb.mission or {}).get("mission_id", "")).startswith("rth-")
+                if await self._heed_zones(rb) and own and (way := self._dock_route(rb)):   # on its low-battery trip home: go round
+                    await self._start_mission(rb, {"mission_id": f"rth-{rb.id}-{int(self.sim_time)}", "kind": "charge", "waypoints": way})
             return
         if cmd.kind == "estop":
             self.estop = True
@@ -191,10 +206,13 @@ class HeadlessTwin:
         if cmd.kind == "mission":
             await self._start_mission(r, cmd.payload)
         elif cmd.kind == "cancel":
+            meant = cmd.payload.get("mission_id")
+            if meant and r.mission and r.mission.get("mission_id") != meant:
+                return      # that one is not running here; what is running goes on
             await self._end_mission(r, ok=False, reason="cancelled")
         elif cmd.kind == "return_home":
-            await self._start_mission(r, {"mission_id": cmd.payload.get("mission_id"), "kind": "charge",
-                                          "waypoints": self._dock_route(r)})
+            if way := self._dock_route(r):
+                await self._start_mission(r, {"mission_id": cmd.payload.get("mission_id"), "kind": "charge", "waypoints": way})
         elif cmd.kind == "chaos":
             await self._inject(r, cmd.payload)
         elif cmd.kind == "clear_fault":
@@ -203,7 +221,8 @@ class HeadlessTwin:
             r.active = bool(cmd.payload.get("active", True))
             r.status = "idle" if r.active else "offline"
             if not r.active:
-                r.mission = None
+                await self._end_mission(r, ok=False, reason="powered down")
+                r.status = "offline"
                 home = self.infra.get(r.home)
                 if home:
                     r.x, r.y = home["x"], home["y"]
@@ -211,33 +230,37 @@ class HeadlessTwin:
         elif cmd.kind == "tow":
             await self._start_mission(r, {**cmd.payload, "kind": "tow"})
 
-    def _nearest_dock_wp(self, r: RobotSim) -> dict:
-        docks = [i for i in self.infra.values() if str(i.get("kind", "")).endswith("dock")]
-        if not docks:
-            return self._home_wp(r)
-        d = min(docks, key=lambda i: (i["x"] - r.x) ** 2 + (i["y"] - r.y) ** 2)
-        return {"x": d["x"], "y": d["y"], "z": 0.0}
-
     def _dock_route(self, r: RobotSim) -> list[dict]:
-        """Ground units go home over the tracks; the UAV flies straight."""
-        wp = self._nearest_dock_wp(r)
+        """Way to the nearest dock: ground units over the tracks, the UAV straight. Empty when keep-out
+        zones close every way (mirrors the controllers)."""
+        docks = [{"x": i["x"], "y": i["y"], "z": 0.0} for i in self.infra.values() if str(i.get("kind", "")).endswith("dock")] or [self._home_wp(r)]
+        if r.is_uav:
+            from app.services.zones import inside_keepout
+            docks = [d for d in docks if not inside_keepout(self.zones, d["x"], d["y"])]
         if r.is_uav or self.net is None:
-            return [wp]
-        pts, _ = self.net.route(r.x, r.y, wp["x"], wp["y"])
-        return [{"x": x, "y": y, "z": 0.0} for x, y in pts[1:]] or [wp]
+            return sorted(docks, key=lambda d: math.hypot(d["x"] - r.x, d["y"] - r.y))[:1]
+        best, shortest = [], math.inf
+        for d in docks:
+            pts, length = self.net.route(r.x, r.y, d["x"], d["y"])
+            if pts and length < shortest and math.dist(pts[-1], (d["x"], d["y"])) <= self.net.full.snap(d["x"], d["y"])[2] + 1.5:
+                best, shortest = [{"x": x, "y": y, "z": 0.0} for x, y in pts[1:]] or [d], length
+        return best
 
-    def _join_tracks(self, r: RobotSim, m: dict) -> dict:
+    def _join_tracks(self, r: RobotSim, m: dict) -> dict | None:
         """Ground units never cut across beds to reach a mission's first waypoint: if it is not right
-        here, prepend an on-track route from where the unit actually is (mirrors the controllers)."""
+        here, prepend an on-track route from where the unit actually is (mirrors the controllers).
+        None when keep-out zones leave no way there."""
         wps = list(m.get("waypoints") or [])
         if not wps or self.net is None or math.hypot(wps[0]["x"] - r.x, wps[0]["y"] - r.y) < 1.5:
             return m
         pts, _ = self.net.route(r.x, r.y, wps[0]["x"], wps[0]["y"])
+        if not pts:
+            return None
         lead = [{"x": x, "y": y, "z": 0.0} for x, y in pts[:-1]]
         if not lead:
             return m
         m = {**m, "waypoints": lead + wps}
-        for k in ("pass_from", "pickup_index"):
+        for k in ("pass_from", "pickup_index", "loop_from"):
             if k in m:
                 m[k] = int(m[k]) + len(lead)
         return m
@@ -246,13 +269,28 @@ class HeadlessTwin:
         home = self.infra.get(r.home) or next(iter(self.infra.values()))
         return {"x": home["x"], "y": home["y"], "z": 0.0}
 
+    async def _heed_zones(self, r: RobotSim) -> bool:
+        """End a ground mission whose way ahead runs through a keep-out, before the robot gets there."""
+        if r.mission is None or r.is_uav:
+            return False
+        from shapely.geometry import LineString, Point
+        here, wps = Point(r.x, r.y), r.mission.get("waypoints") or []
+        ahead = wps[r.wp_i:] + (wps[int(r.mission.get("loop_from", 0)):] if r.mission.get("loop") else [])
+        way = LineString([(r.x, r.y), *((w["x"], w["y"]) for w in ahead)]) if ahead else here
+        if not any(z["kind"] == "keepout" and way.intersects(z["poly"]) and not z["poly"].covers(here) for z in self.zones):
+            return False
+        await self._end_mission(r, ok=False, reason="a keep-out zone lies on the way")
+        return True
+
     async def _start_mission(self, r: RobotSim, m: dict) -> None:
-        if not r.active or r.fault is not None and m.get("kind") != "tow":
+        joined = m if r.is_uav else self._join_tracks(r, m)
+        if not r.active or r.fault is not None or joined is None:
+            why = "no track route to the first waypoint" if joined is None else "robot unavailable"
             await self.on_event(SimEvent(kind="mission_failed", robot_id=r.id, mission_id=m.get("mission_id"),
-                                         severity="WARN", payload={"reason": "robot unavailable", "kind": m.get("kind")}))
+                                         severity="WARN", payload={"reason": why, "kind": m.get("kind")}))
             return
-        if not r.is_uav:
-            m = self._join_tracks(r, m)
+        m = joined
+        await self._let_go(r)
         r.mission = m
         r.wp_i = 0
         r.work_until = 0.0
@@ -270,10 +308,18 @@ class HeadlessTwin:
             m.setdefault("pickup_index", 0)
         await self.on_event(SimEvent(kind="mission_started", robot_id=r.id, mission_id=m.get("mission_id"),
                                      payload={"kind": m.get("kind")}))
+        await self._heed_zones(r)       # planned just before a zone was drawn
+
+    async def _let_go(self, r: RobotSim) -> None:
+        """A tow cut short leaves its unit where it is."""
+        target, r.towing, r.tow_phase = r.towing, None, 0
+        if target:
+            await self.on_event(SimEvent(kind="tow_released", robot_id=r.id, severity="WARN", payload={"target": target}))
 
     async def _end_mission(self, r: RobotSim, ok: bool, reason: str = "", extra: dict | None = None) -> None:
         m = r.mission
         r.mission = None
+        await self._let_go(r)       # a finished tow has already put its unit down
         if r.status not in ("fault", "stranded", "offline", "charging"):
             r.status = "idle"
         if m is None:
@@ -312,10 +358,14 @@ class HeadlessTwin:
         mission_id = r.mission.get("mission_id") if r.mission else None
         if kind in ("motor_jam", "battery_drop", "stuck_terrain", "geofence"):
             r.mission = None
+            await self._let_go(r)
         await self.on_event(SimEvent(kind="fault_detected", robot_id=r.id, mission_id=mission_id, severity="ERROR",
                                      payload=detail))
 
     async def _clear_fault(self, r: RobotSim, recharge: bool) -> None:
+        if r.fault is not None and r.fault.kind == "geofence":
+            from shapely.geometry import Point
+            r.leaving = {z["id"] for z in self.zones if z["kind"] == "keepout" and z["poly"].covers(Point(r.x, r.y))}
         r.fault = None
         r.latency_ms = 0.0
         r.motor_temp = 40.0
@@ -378,8 +428,10 @@ class HeadlessTwin:
         if not r.is_uav and r.fault is None:  # keep-out: a ground robot inside one stops with a geofence fault
             from shapely.geometry import Point
             here = Point(r.x, r.y)
-            for z in self.zones:
-                if z["kind"] == "keepout" and z["poly"].covers(here):
+            inside = [z for z in self.zones if z["kind"] == "keepout" and z["poly"].covers(here)]
+            r.leaving &= {z["id"] for z in inside}
+            for z in inside:
+                if z["id"] not in r.leaving:
                     await self._inject(r, {"fault": "geofence", "params": {"zone": z.get("name") or z["id"]}, "source": "geofence"})
                     return
         if r.mission is None:
@@ -391,13 +443,12 @@ class HeadlessTwin:
             return
 
         m = r.mission
-        if r.battery_pct < 22.0 and m.get("kind") not in ("charge", "tow") and r.status != "returning":
+        if r.battery_pct < 22.0 and m.get("kind") not in ("charge", "tow") and r.status != "returning" and (way := self._dock_route(r)):
             mid = m.get("mission_id")
             r.mission = None
             await self.on_event(SimEvent(kind="mission_failed", robot_id=r.id, mission_id=mid, severity="WARN",
                                          payload={"reason": "low battery - returning to dock", "kind": m.get("kind")}))
-            await self._start_mission(r, {"mission_id": f"rth-{r.id}-{int(self.sim_time)}", "kind": "charge",
-                                          "waypoints": self._dock_route(r)})
+            await self._start_mission(r, {"mission_id": f"rth-{r.id}-{int(self.sim_time)}", "kind": "charge", "waypoints": way})
             return
         wps = m.get("waypoints") or []
         if r.work_until > self.sim_time:
@@ -452,6 +503,7 @@ class HeadlessTwin:
             r.status = "stranded"
             mid = m.get("mission_id")
             r.mission = None
+            await self._let_go(r)
             await self.on_event(SimEvent(kind="fault_detected", robot_id=r.id, mission_id=mid, severity="ERROR",
                                          payload={"fault": "battery_drop", "params": {"natural": True}, "x": r.x, "y": r.y,
                                                   "battery_pct": 0.0}))
@@ -500,7 +552,7 @@ class HeadlessTwin:
         if kind == "patrol":
             r.wp_i += 1
             if r.wp_i >= len(m.get("waypoints") or []) and m.get("loop"):
-                r.wp_i = 0  # loop the route until cancelled or the battery reflex kicks in
+                r.wp_i = min(int(m.get("loop_from", 0)), r.wp_i - 1)  # loop the route (not the way to it) until cancelled or the battery reflex kicks in
                 m["_laps"] = int(m.get("_laps", 0)) + 1
             return
         if kind == "charge" and r.wp_i == len(m["waypoints"]) - 1:
@@ -545,7 +597,7 @@ class HeadlessTwin:
         # Towed robot follows the tow vehicle
         for other in self.robots.values():
             if other.towing == r.id and other.tow_phase == 1:
-                r.x, r.y = other.x - 1.6 * math.cos(other.heading), other.y - 1.6 * math.sin(other.heading)
+                r.x, r.y, r.heading = other.x - TOW_GAP * math.cos(other.heading), other.y - TOW_GAP * math.sin(other.heading), other.heading
         v = 48.0 * (0.85 + 0.15 * r.battery_pct / 100.0) if not r.is_uav else 22.2 * (0.8 + 0.2 * r.battery_pct / 100)
         return TelemetryFrame(
             robot_id=r.id, type=r.type, status=r.status, x=round(r.x, 3), y=round(r.y, 3), z=round(r.z, 3),

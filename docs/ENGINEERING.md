@@ -67,7 +67,7 @@ The backend picks between them automatically and hot-swaps when Webots comes up 
  │ React dashboard          │ ───────────────▶ │ Caddy :8080/:8443                                                │
  │  MapLibre + Altara canvas│                  │  /         -> web   (static React build)                         │
  │  zustand stores          │ ◀─────────────── │  /api, /ws -> api   (FastAPI + world engine + bridge manager)    │
- │  Webots W3D viewer iframe│                  │  /rosbridge, /webots-stream -> host :9090 / :1234                │
+ │  Webots W3D viewer iframe│                  │  /webots-stream -> host :1234 (signed-in users only)             │
  └──────────────────────────┘                  │                                                                  │
                                                │ api ── Redis (pub/sub + fleet cache) ── worker / beat (Celery)   │
                                                │  └──── Postgres + TimescaleDB (farms, missions, telemetry, ...)  │
@@ -341,7 +341,7 @@ anomaly detectors realistic, imperfect data, at zero GPU cost.
 | Event | Reaction |
 |---|---|
 | `robot_online` | A controller that (re)started after the farm was spawned missed `world_load`: the supervisor **replays** the current world on `/arcadia/command`, so the robot learns its home dock, the docks and the track graph. |
-| `tow_attached` | Unpins the target (the winch frees it) and starts dragging it: every step it is placed 2.1 m behind the AGV, aligned with it, physics reset. |
+| `tow_attached` | Unpins the target (the winch frees it) and starts dragging it: every step it is placed 2.6 m behind the AGV, aligned with it, physics reset. |
 | `tow_complete` | Stops dragging; the towed robot is left where it was delivered (the repair station apron). |
 | `fault_detected` with `stuck_terrain` | Records the chassis position; from then on the supervisor holds the chassis there every step until the tow arrives. |
 | `fault_cleared` | Unpins; after a recharge the unit is left on the pad it was serviced at. |
@@ -672,7 +672,8 @@ has run against hardware.
 Celery beat runs **`auto_dispatch_tick` every 5 s** (`workers/tasks.py`). For each active robot that
 is idle, healthy, not under manual control and without an open mission, it asks
 `dispatcher.plan_for_robot` for a mission, stores it, and enqueues `dispatch_mission`. Queued missions
-(for example a second tow while the AGV is busy) are released as soon as their robot becomes idle.
+(for example a second tow while the AGV is busy) are released as soon as their robot becomes idle, one
+per robot; a tow is planned again at that moment, because the units have moved since it was queued.
 A **watchdog** every 30 s fails missions that went silent and flags units that hold a mission but
 have not moved for 90 s (`mission_stalled`).
 
@@ -725,13 +726,19 @@ robot as a `chaos` command. Faults only make sense per platform (a drone has no 
    are cleared remotely with `clear_fault` instead.
 3. **`recovery_protocol`** (Celery) plans the tow: an on-track route from where the AGV **actually is**
    (live fleet cache, not the database) to the stranded unit, then from there to the repair station.
-   `pickup_index` marks the hand-over waypoint. It powers the AGV on (`set_active`), which respects the
-   2-robot cap because the stranded unit no longer counts as working, and dispatches a `tow` mission.
+   `pickup_index` marks the hand-over waypoint. When a keep-out zone closes the way to the repair
+   station it takes the unit's home dock, or any other dock. The `tow` mission joins the AGV's queue, which
+   powers the AGV on (`set_active`); the 2-robot cap holds because the stranded unit no longer counts as
+   working. Without a way, or with a fault on the AGV, the incident returns to *acknowledged* and the
+   operator is told why. The AGV cannot tow itself: confirming its own incident services it on the spot.
 4. In Webots the AGV drives the tracks; within 3 m of the target it emits `tow_attached`. The
    supervisor starts **dragging** the stranded robot behind the AGV every physics step. The backend
    shows it as `towed`.
 5. At the repair station the AGV emits `tow_complete`; the supervisor releases the robot on the apron.
-   The backend clears the fault (with a recharge), resolves the incident and powers the AGV back down.
+   The backend clears the fault (with a recharge), resolves the incident and powers the AGV back down,
+   unless it has another order.
+6. A tow that is cut short (e-stop, a new order, a fault of the AGV) emits `tow_released`: the unit stays
+   where it is and its incident returns to *acknowledged*, so the tow can be confirmed again.
 
 ---
 
@@ -819,13 +826,24 @@ Redis carries **live** state; Postgres keeps **durable** state. Celery uses Redi
   inspect the site analysis (detected roads, obstacles, classification, soil rasters served as PNGs by
   `/api/world/soil/{layer}.png`). As soon as a layout exists the Farm view shows the planned farm in
   3D (`GET /farms/{id}/world`), and every later view is the 3D twin.
-* **The 3D twin** (`frontend/src/twin/`): three.js, one WebGL context. Terrain from the world model's
-  elevation grid (low-poly land-use colouring or the satellite drape), beds as instanced soil slabs
-  painted by the chosen layer, and Poly Pizza models for everything on them: each crop is one model
-  instanced along its bed sections and scaled to the canopy height the world model reports in
-  `field_state`, weeds, trees (instanced), buildings (stretched to the detected footprint), the yard
-  and the robots (`twin/models.ts` bakes a GLB into one vertex-coloured geometry for instancing;
-  `frontend/scripts/fetch_models.mjs` downloads the set listed in `public/models/manifest.json`).
+* **The 3D twin** (`frontend/src/twin/`): three.js, one WebGL context, no model or image files: every
+  shape is generated at run time by the modules in `twin/gen/` on a small mesh toolkit (`gen/mesh.ts`)
+  with shared, wind-aware materials (`gen/materials.ts`).
+  - *Ground* (`gen/ground.ts`): one continuous surface on the world model's elevation grid. A mask drawn
+    from the layout tells the shader where beds, lanes, roads, yard and wet spots are, so nothing can
+    sink into or float over the terrain; it also carries soil moisture, the map layers and the satellite
+    drape. Farmland continues to the horizon beyond the mapped area.
+  - *Crops* (`gen/crops.ts`, placed by `farm.ts`): plants at the crop's real spacing, by growth phase,
+    scaled and tinted by what the world model reports in `field_state`. The distance to the camera picks
+    one of five detail tiers per bed section, or per few metres of bed close up.
+  - *Robots, trees, hedges, grass, buildings* (`robots.ts`, `gen/`): detailed meshes with simple
+    invisible stand-ins that take the LiDAR's rays and the mouse clicks.
+  - *Light* (`sun.ts`): sun, sky dome, reflections and shadows from the farm clock and the weather.
+  - *Camera* (`cameras.ts`): the map view limits zoom and pan by the ground it covers, so the edge of the
+    map is never in view. *Quality* (`quality.ts`): resolution, detail distances and shadows follow the
+    measured frame rate.
+  - `lab.html` (dev server only) shows any generated model on its own; `scripts/lab_shots.mjs` takes
+    pictures of them.
   Keep-out and slow zones are drawn on the ground of the twin: corners by click, Enter or double
   click to close; the polygon goes to `POST /zones` in lng/lat through the farm origin.
 * **RTS control** (Operations): click to select, ctrl/shift-click to add, right-click the ground to
@@ -836,8 +854,12 @@ Redis carries **live** state; Postgres keeps **durable** state. Celery uses Redi
   wizard reports *farmland / mixed / built-up* and *flat / gentle / steep* before any layout is made.
 * **Identity** (`core/auth.py`, `api/auth.py`): users with pbkdf2 passwords and an HMAC-signed
   session cookie; roles viewer / operator / admin enforced by a middleware when
-  `ARCADIA_AUTH_REQUIRED` is on (the WebSocket checks the same cookie); the audit middleware names
-  the signed-in user.
+  `ARCADIA_AUTH_REQUIRED` is on. Every request checks the session against the database (cached for 5 s),
+  so signing out, a new password, a new role or a deleted account end it; the WebSocket re-checks every
+  15 s. Without a private `ARCADIA_SECRET_KEY` of 32 characters the API signs with a random key per
+  start. Each address gets 20 wrong passwords a minute (an IPv6 /64 counts as one address). There is
+  no lock per account: a stranger could use it to keep the owner out. The audit middleware names the
+  signed-in user and never stores passwords, tokens or keys.
 * The status bar carries the world clock with the Real-time / Simulation switch, and the link,
   simulator, telemetry rate, active robots, map fps and row count; the simulation sandbox adds its
   own control bar.
@@ -863,9 +885,10 @@ throttle, rosbridge and the world fetcher. The vendor guide is `docs/INTEGRATION
   `postgres`, `redis`, plus optional `tunnel` / `tunnel-named` profiles (Cloudflare). Health checks gate
   start-up order: Caddy waits for a healthy API and dashboard; worker and beat wait for the API.
   The API container runs `alembic upgrade head` on start.
-* **Caddy** (`infra/caddy/Caddyfile`): `/api/*` and `/ws/*` → `api:8000`; `/rosbridge*` → host :9090;
-  `/webots-stream*` → host :1234; everything else → `web`. Port 8443 serves the same with Caddy's
-  internal certificate.
+* **Caddy** (`infra/caddy/Caddyfile`): `/api/*` and `/ws/*` → `api:8000`; `/webots-stream*` → host
+  :1234 after the API confirmed the session (`forward_auth`); rosbridge is not proxied; everything else → `web`. Port 8443 serves the same with Caddy's
+  internal certificate. Port 8088 serves the same to the Cloudflare tunnel, inside the compose network only: there the
+  client address comes from `CF-Connecting-IP`; the public ports ignore such headers.
 * **Setup**: `setup.sh` (one line; `--full` installs ROS 2 + Webots natively; `--sim-agent` opts into
   the agent; `--tunnel`, `--cloud`, `--demo`, `--port`, `--project`).
 * **Running, stopping and clean-up**: see the README.
@@ -906,8 +929,8 @@ Frontend: `npx tsc -b` and `npx oxlint src`. The Webots stack is verified by run
   longitude (no time zones or equation of time), which is what the sun and the crop respond to.
 * **Battery time is compressed** 12× in the robot controllers and the headless twin, while the farm
   clock runs 1:1 in real-time mode.
-* **No authentication** on the dashboard or API: expose it publicly only behind something that adds it
-  (for example Cloudflare Access on the tunnel).
+* **Default sign-in**: a new deployment starts with the published demo account. Change its password
+  before exposing the dashboard. rosbridge (:9090) has no authentication and must stay private.
 * **Physical robots** are not integrated; the contract is designed for it (section 8.4).
 
 ---
@@ -963,6 +986,7 @@ frontend/src/
   App.tsx, components/       shell, map, panels, setup wizard, Webots view
   altara/renderer.ts         canvas robot renderer
   store/                     live and world stores
+  twin/                      the 3D farm: scene, cameras, LiDAR, light; gen/ builds every model in code
   views/                     World, Operations, Alerts, Analytics
 infra/caddy/Caddyfile        routing
 scripts/                     dev backend, demo farm, sim agent

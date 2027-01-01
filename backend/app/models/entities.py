@@ -151,7 +151,16 @@ class User(Base):
     username: Mapped[str] = mapped_column(String(64), unique=True, index=True)
     password_hash: Mapped[str] = mapped_column(String(200))
     role: Mapped[str] = mapped_column(String(12), default="operator")   # viewer | operator | admin
+    session_version: Mapped[int] = mapped_column(Integer, default=0, server_default="0")   # bumped to end every session of the user
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class RevokedSession(Base):
+    """Signed-out sessions, kept until their cookie would have expired anyway."""
+    __tablename__ = "revoked_sessions"
+
+    jti: Mapped[str] = mapped_column(String(32), primary_key=True)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
 
 
 class AuditLog(Base):

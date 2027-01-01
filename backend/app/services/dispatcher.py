@@ -37,27 +37,44 @@ DEFAULT_PCT_PER_M = 0.045
 _net_cache: dict[tuple[str, float], TrackNetwork] = {}
 
 
+ZONE_CLEARANCE_M = 1.0  # a lane ends this far before a keep-out zone, so a robot sent to its end stays outside
+# How much further from the requested point a route may end because of a keep-out zone, before it counts as "no route"
+MOVE_SLACK_M = 5.0     # an operator's click: the end of the open lane is what they meant
+PICKUP_SLACK_M = 2.0   # a stranded unit: within reach of the winch
+DOCK_SLACK_M = 1.5     # a dock or repair bay: on its pad
+
+
 def _network_without(tracks: list[dict], keepouts: list) -> TrackNetwork:
-    """The track network with every leg that touches a keep-out zone removed, so routes go round."""
+    """The track network without the stretches inside a keep-out zone, so routes go round. A lane is often
+    one line across the whole field: only the part in the zone goes, both ends stay reachable."""
     if not keepouts:
         return TrackNetwork(tracks)
     from shapely.geometry import LineString
     from shapely.ops import unary_union
-    blocked = unary_union(keepouts)
+    zones = unary_union(keepouts)
+    blocked = zones.buffer(ZONE_CLEARANCE_M)
     kept = []
     for t in tracks:
-        cs = t["coords"]
-        if len(cs) < 2:
+        if len(t["coords"]) < 2:
             continue
-        ln = LineString(cs)
+        ln = LineString(t["coords"])
         if not ln.intersects(blocked):
             kept.append(t)
             continue
-        for k in range(len(cs) - 1):  # keep the legs outside the zone
-            leg = LineString([cs[k], cs[k + 1]])
-            if not leg.intersects(blocked):
-                kept.append({**t, "coords": [cs[k], cs[k + 1]]})
-    return TrackNetwork(kept)
+        rest = ln.difference(blocked)
+        kept += [{**t, "coords": [list(c) for c in g.coords]} for g in getattr(rest, "geoms", [rest]) if g.length > 0.05]
+    net = TrackNetwork(kept)
+    net.full, net.keepouts = TrackNetwork(tracks), zones
+    return net
+
+
+def _no_go(farm: Farm):
+    """The farm's keep-out zones with their clearance as one shape, or None without zones."""
+    from shapely.ops import unary_union
+
+    from app.services.zones import keepout_polygons, sync_zones
+    zs = keepout_polygons(sync_zones(farm.id))
+    return unary_union(zs).buffer(ZONE_CLEARANCE_M) if zs else None
 
 
 def track_network(farm: Farm) -> TrackNetwork | None:
@@ -83,14 +100,23 @@ def _wp(origin_lat: float, origin_lng: float, x: float, y: float, z: float = 0.0
     return {"x": round(x, 3), "y": round(y, 3), "z": z, "lat": round(lat, 7), "lng": round(lng, 7)}
 
 
-def ground_route(farm: Farm, sx: float, sy: float, tx: float, ty: float) -> tuple[list[dict], float]:
-    """On-track waypoints (turns only) from (sx,sy) to (tx,ty); the goal is snapped onto a track."""
+def ground_route(farm: Farm, sx: float, sy: float, tx: float, ty: float, slack: float = MOVE_SLACK_M) -> tuple[list[dict], float]:
+    """On-track waypoints (turns only) from (sx,sy) to (tx,ty); the goal is snapped onto a track.
+    No waypoints when keep-out zones leave no way: the route would end more than `slack` metres short of
+    where it would without them, or the robot would have to cross one to get onto the first open track."""
     net = track_network(farm)
     if net is None:
         return [_wp(farm.centroid_lat, farm.centroid_lng, tx, ty)], math.dist((sx, sy), (tx, ty))
     pts, length = net.route(sx, sy, tx, ty)
     if not pts:
         return [], float("inf")
+    if net.keepouts is not None:
+        if math.dist(pts[-1], (tx, ty)) > net.full.snap(tx, ty)[2] + slack:
+            return [], float("inf")
+        from shapely.geometry import LineString, Point
+        if math.dist(pts[0], (sx, sy)) > 0.01 and LineString([(sx, sy), pts[0]]).intersects(net.keepouts) \
+                and not net.keepouts.covers(Point(sx, sy)):     # a robot already inside may leave
+            return [], float("inf")
     pts = pts[1:] if len(pts) > 1 and math.dist(pts[0], (sx, sy)) < 0.6 else pts
     return [_wp(farm.centroid_lat, farm.centroid_lng, x, y) for x, y in pts], length
 
@@ -111,37 +137,47 @@ def section_mission(farm: Farm, sec: FieldSection, sx: float, sy: float, kind: s
     """Route over the tracks to the nearer end of the nearer tramline beside `sec`, then the work pass.
     seed/weed: the pass runs along the tramline, the tool reaching into the bed.
     harvest:   the pass turns onto the bed, runs down its centre line and returns to the tramline.
-    Returns (waypoints, index where the pass starts, total length)."""
+    Returns (waypoints, index where the pass starts, total length); no waypoints when the section cannot
+    be reached, or when a keep-out zone lies on every pass that would work it."""
     best = None
-    for ps in sec.passes or []:
-        for a, b in ((ps["start"], ps["end"]), (ps["end"], ps["start"])):
-            wps, length = ground_route(farm, sx, sy, a[0], a[1])
-            if wps and (best is None or length < best[3]):
-                best = (wps, a, b, length)
+    for work in _open_passes(sec, kind, _no_go(farm)):
+        wps, length = ground_route(farm, sx, sy, *work[0])
+        if wps and (best is None or length < best[2]):
+            best = (wps, work, length)
     if best is None:
         return [], 0, float("inf")
-    wps, start, end, length = best
+    wps, work, length = best
     pass_from = len(wps) - 1
-    o = (farm.centroid_lat, farm.centroid_lng)
-    if kind == "harvest":
-        c0, c1 = _bed_centre(sec, start, HARVEST_INSET_M), _bed_centre(sec, end, HARVEST_INSET_M)
-        wps += [_wp(*o, *c0), _wp(*o, *c1), _wp(*o, end[0], end[1])]
-        length += math.dist(start, c0) + math.dist(c0, c1) + math.dist(c1, end)
-    else:
-        wps.append(_wp(*o, end[0], end[1]))
-        length += sec.length
-    return wps, pass_from, length
+    wps += [_wp(farm.centroid_lat, farm.centroid_lng, *p) for p in work[1:]]
+    return wps, pass_from, length + sum(math.dist(p, q) for p, q in zip(work, work[1:]))
+
+
+def _open_passes(sec: FieldSection, kind: str, no_go=None) -> list[list[tuple[float, float]]]:
+    """The ways to work a section, both tramlines in both directions, without those that touch a keep-out zone."""
+    from shapely.geometry import LineString
+    out = []
+    for ps in sec.passes or []:
+        for a, b in ((ps["start"], ps["end"]), (ps["end"], ps["start"])):
+            work = [tuple(a), tuple(b)]
+            if kind == "harvest":
+                work[1:1] = [_bed_centre(sec, a, HARVEST_INSET_M), _bed_centre(sec, b, HARVEST_INSET_M)]
+            if no_go is None or not LineString(work).intersects(no_go):
+                out.append(work)
+    return out
 
 
 def nearest_dock(s: Session, farm: Farm, robot_type: str, x: float, y: float) -> tuple[Infrastructure, list[dict], float] | None:
     """Charging dock with the shortest *travel* distance (tracks for ground units, straight for UAVs)."""
     docks = s.execute(select(Infrastructure).where(Infrastructure.farm_id == farm.id, Infrastructure.kind.like("%dock"))).scalars().all()
     best = None
+    if robot_type == "scout_uav" and (no_go := _no_go(farm)) is not None:     # it may fly over a zone, not land in one
+        from shapely.geometry import Point
+        docks = [d for d in docks if not no_go.covers(Point(d.x, d.y))]
     for d in docks:
         if robot_type == "scout_uav":
             wps, length = [_wp(farm.centroid_lat, farm.centroid_lng, d.x, d.y, 0.0)], math.dist((x, y), (d.x, d.y))
         else:
-            wps, length = ground_route(farm, x, y, d.x, d.y)
+            wps, length = ground_route(farm, x, y, d.x, d.y, DOCK_SLACK_M)
         if wps and (best is None or length < best[2]):
             best = (d, wps, length)
     return best
@@ -172,6 +208,9 @@ def plan_for_robot(s: Session, farm: Farm, robot: Robot, state: dict) -> Mission
             return Mission(farm_id=farm.id, robot_id=robot.id, kind="charge", source="auto", priority=0, waypoints=wps,
                            payload={"dock": d.slug, "distance_m": round(length)},
                            note=f"Battery {battery:.0f}% · nearest dock {d.slug} ({length:.0f} m by track)")
+    elif battery < MIN_BATTERY:  # every dock is cut off: stand still rather than work until the battery is flat
+        log.warning("%s: battery %.0f%% and no charging dock can be reached", robot.id, battery)
+        return None
 
     secs = s.execute(select(FieldSection).where(FieldSection.farm_id == farm.id)).scalars().all()
     if not secs:
@@ -180,6 +219,10 @@ def plan_for_robot(s: Session, farm: Farm, robot: Robot, state: dict) -> Mission
 
     if robot.type == "scout_uav":
         stale = [c for c in secs if c.last_survey_at is None or (now - c.last_survey_at) > timedelta(seconds=SURVEY_STALE_S)]
+        no_go = _no_go(farm)
+        if no_go is not None:       # like an operator's order: never sent to a point inside a zone
+            from shapely.geometry import Point
+            stale = [c for c in stale if not no_go.covers(Point(c.x, c.y))]
         if not stale:
             return None
         oldest = min(stale, key=lambda c: (c.last_survey_at or datetime.min.replace(tzinfo=timezone.utc), c.id))
@@ -206,10 +249,14 @@ def plan_for_robot(s: Session, farm: Farm, robot: Robot, state: dict) -> Mission
             return None
         claims = {k.decode() if isinstance(k, bytes) else k for k in r.hkeys("arcadia:ops:claims")}
         by_id = {c.id: c for c in secs}
+        no_go, net = _no_go(farm), track_network(farm)
+        here = net.part(rx, ry) if net is not None and no_go is not None else None
         for task in KINDS:
             if task == "harvest" and not ops.get("harvest_ok", True):
                 continue
             cand = [by_id[sid] for sid in ops["pending"].get(task, []) if sid in by_id and sid not in claims]
+            if here is not None:  # beds under a keep-out zone, or behind one, wait until it is lifted
+                cand = [c for c in cand if any(net.part(*work[0]) == here for work in _open_passes(c, task, no_go))]
             if not cand:
                 continue
             cand.sort(key=lambda c: (c.x - rx) ** 2 + (c.y - ry) ** 2)
