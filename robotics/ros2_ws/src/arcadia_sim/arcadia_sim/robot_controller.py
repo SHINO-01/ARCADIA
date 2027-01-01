@@ -131,7 +131,7 @@ class ArcadiaRobot(Node):
         self.jammed_wheel: int | None = None
         self.tow_follow_target: str | None = None
         self.get_logger().info(f"{name} ({self.robot_type}) online, dt={self.dt*1000:.0f}ms, active={self.active}")
-        self._announced = False
+        self._announced, self._mistaken = False, 0
 
     # ------------------------------------------------------------------ ROS callbacks
     def on_cmd_vel(self, msg: Twist) -> None:
@@ -160,6 +160,11 @@ class ArcadiaRobot(Node):
         self.pub_points.publish(point_cloud2.create_cloud_xyz32(h, pts))
 
     def on_command(self, msg: Command) -> None:
+        if msg.kind == "heartbeat":     # taken for the real robot that had this id before: our announcement got lost
+            self._mistaken = self._mistaken + 1 if self.robot_id in json.loads(msg.payload_json or "{}").get("real", {}) else 0
+            if self._mistaken >= 3:
+                self._announced, self._mistaken = False, 0
+            return
         if msg.kind == "world_load":
             try:
                 world = json.loads(msg.payload_json).get("world") or {}

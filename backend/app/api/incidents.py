@@ -47,6 +47,8 @@ async def recover(incident_id: str, s: AsyncSession = Depends(get_session)):
         raise HTTPException(409, "already resolved")
     if bridge.mode == "ros-connecting":     # the order would be lost, and the incident wait for its answer for ever
         raise HTTPException(409, "no connection to the robots: try again when the link is back")
+    if inc.requires_tow and await fleet.is_estopped():      # a tow would set off by itself on the release
+        raise HTTPException(409, "the emergency stop is engaged: release it first")
     if not inc.requires_tow:
         # soft faults are cleared remotely (reboot the subsystem), which would clear a breakdown of the same robot too
         if (await s.execute(select(Incident.id).where(Incident.robot_id == inc.robot_id, Incident.requires_tow.is_(True),

@@ -45,7 +45,7 @@ from app.agro.observe import probe_readings, uav_observe
 from app.agro.soil import SoilField
 from app.agro.weather import SCENARIOS, WeatherGenerator, hourly_temperature, irradiance_wm2
 from app.core.db import session_scope
-from app.core.redis import get_redis
+from app.core.redis import KEY_WORLD_MODE, get_redis
 from app.models import Anomaly, Farm, FarmDaily, FieldSection, WeatherDaily, WorldState, YieldRecord
 from app.schemas import Command
 from app.services import fleet
@@ -175,6 +175,7 @@ class WorldEngine:
             self.ready = False
             self.farm_id = None
             self.mode = mode
+            await get_redis().set(KEY_WORLD_MODE, mode)
             if not farm_id:
                 return
             async with session_scope() as s:
@@ -215,7 +216,7 @@ class WorldEngine:
             plan = farm.crop_plan or {}
             crop_of = plan.get("sections", {})
             crop_keys_by_id = {r.id: crop_of.get(r.id, plan.get("crop", r.crop if r.crop in CROPS else DEFAULT_CROP)) for r in rows}
-            rows, soil, model, nb = build_world(farm, rows)
+            rows, soil, model, nb = await asyncio.to_thread(build_world, farm, rows)     # seconds on a large field
             model.set_crops([crop_keys_by_id[r.id] for r in rows])
             self.farm, self.rows, self.soil, self.model, self.nb = farm, rows, soil, model, nb
             self.ids = [r.id for r in rows]
@@ -546,12 +547,18 @@ class WorldEngine:
 
     async def on_work_event(self, event_kind: str, section_id: str, robot_id: str | None, mission_id: str | None) -> list[dict]:
         kind = KIND_OF_EVENT.get(event_kind)
-        if not self.ready or kind is None or section_id not in self.idx:
+        if kind is None:
             return []
-        async with self._lock:
+        async with self._lock:      # first: while the world is loading, finished work waits for it
+            if not self.ready or section_id not in self.idx:
+                return []
             return await self.apply_work(kind, [self.idx[section_id]], robot_id, mission_id)
 
     async def on_section_seen(self, section_id: str, robot_id: str | None) -> None:
+        async with self._lock:
+            await self._section_seen(section_id, robot_id)
+
+    async def _section_seen(self, section_id: str, robot_id: str | None) -> None:
         if not self.ready or section_id not in self.idx:
             return
         i = self.idx[section_id]
@@ -610,7 +617,7 @@ class WorldEngine:
                                          "wind": float(self.today.wind[0]) * 1.3, "date": self.sim_date.isoformat(),
                                          "mode": self.mode, "scale": self.time_scale()}))
         pend = {k: [self.ids[i] for i in v[:60]] for k, v in self.ops.pending.items()}
-        await r.set(KEY_OPS, json.dumps({"farm_id": self.farm_id, "pending": pend, "workable": self.ops.workable,
+        await r.set(KEY_OPS, json.dumps({"farm_id": self.farm_id, "mode": self.mode, "pending": pend, "workable": self.ops.workable,
                                          "harvest_ok": getattr(self.ops, "harvest_ok", True)}))
 
     def _visual(self, i: int, moist: float) -> tuple:

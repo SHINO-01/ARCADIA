@@ -11,6 +11,10 @@ Responsibilities
   * ingest telemetry -> Redis fleet cache + CH_TELEMETRY fan-out + batched Postgres writes
   * ingest events -> services.events
   * ingest /diagnostics_agg -> fleet diagnostics
+  * tell the robots every second that we are here (`heartbeat`); a real robot stops when that ends
+
+Real robots (see services.fleet.is_real) are never stood in for: when their link drops, `auto` mode shows
+them as lost instead of starting the twin, until they are back or the operator has switched them off.
 """
 from __future__ import annotations
 
@@ -20,14 +24,14 @@ import logging
 import time
 from datetime import datetime, timezone
 
-from sqlalchemy import select
+from sqlalchemy import select, update
 
 from app.bridge.headless_sim import HeadlessTwin
 from app.bridge.rosbridge_client import RosBridgeClient
 from app.core.config import settings
 from app.core.db import session_scope
 from app.core.redis import CH_COMMANDS, CH_TELEMETRY, KEY_BRIDGE_STATUS, get_redis
-from app.models import Farm, Telemetry
+from app.models import Farm, Mission, Telemetry
 from app.schemas import Command, SimEvent, TelemetryFrame
 from app.services import events, fleet
 from app.services.geo import Origin
@@ -44,6 +48,7 @@ MSG_EVENT = "arcadia_msgs/msg/Event"
 TOPIC_SCAN = "/arcadia/scan"
 MSG_SCAN = "arcadia_msgs/msg/Scan"
 MSG_DIAG = "diagnostic_msgs/msg/DiagnosticArray"
+HEARTBEAT_S = 1.0       # the adapter gives up after link_timeout_s (5 s) without one
 
 
 class BridgeManager:
@@ -57,7 +62,9 @@ class BridgeManager:
         self._tasks: list[asyncio.Task] = []
         self._buffer: list[dict] = []
         self._last_fleet_push: dict[str, float] = {}
+        self._shown_status: dict[str, str] = {}
         self.stats = {"telemetry": 0, "events": 0, "commands": 0, "persisted": 0, "last_telemetry": 0.0}
+        self._switching = asyncio.Lock()     # the heartbeat and the rosbridge client both change the mode
         self.towed: dict[str, str] = {}      # unit -> the AGV towing it
         self.ros.on_connect = self._ros_connected
         self.ros.on_disconnect = self._ros_disconnected
@@ -69,17 +76,18 @@ class BridgeManager:
             await self._use_headless()
         else:
             reachable = await self.ros.try_connect(timeout=3.0)
-            if reachable or settings.bridge_mode == "ros":
+            if reachable or settings.bridge_mode == "ros" or await self._real_in_use():
                 self.mode = "ros" if reachable else "ros-connecting"
                 self.ros.start()
                 if not reachable:
-                    log.warning("bridge_mode=ros but rosbridge unreachable; will keep retrying")
+                    log.warning("rosbridge unreachable; will keep retrying")
             else:
                 await self._use_headless()
                 self.ros.start()  # keep probing so we can hot-swap once Webots/ROS come up
         self._tasks = [
             asyncio.create_task(self._command_loop(), name="bridge-commands"),
             asyncio.create_task(self._persist_loop(), name="bridge-persist"),
+            asyncio.create_task(self._heartbeat_loop(), name="bridge-heartbeat"),
         ]
         await self._publish_status()
 
@@ -92,21 +100,20 @@ class BridgeManager:
         await self._flush()
 
     async def _use_headless(self) -> None:
-        self.mode = "headless"
-        if self.world:
-            self.twin.load_world(self.world)
-            await self._reconcile_after_twin_reset()
-            await self._send_safety()
-        self.twin.start()
+        async with self._switching:
+            if self.ros.connected:      # it came back while we were waiting
+                return
+            self.mode = "headless"
+            if self.world:
+                self.twin.load_world(self.world)
+                await self._reconcile_after_twin_reset()
+                await self._send_safety()
+            self.twin.start()
         log.info("Bridge running in HEADLESS twin mode")
 
     async def _reconcile_after_twin_reset(self) -> None:
         """The in-memory twin restarts from the world spawn state; bring the durable copies in line:
         reset fleet cache/rows, fail in-flight missions and close incidents that no longer exist."""
-        from datetime import datetime, timezone
-
-        from sqlalchemy import update
-
         from app.models import Incident, Mission, Robot
 
         self.towed.clear()
@@ -132,11 +139,12 @@ class BridgeManager:
         log.info("Reconciled fleet/missions/incidents after twin reset")
 
     async def _ros_connected(self) -> None:
-        prev = self.mode
-        self.mode = "ros"
-        if prev == "headless":
-            log.info("rosbridge became reachable - hot-swapping from headless twin to ROS 2")
-            await self.twin.stop()
+        async with self._switching:
+            if self.mode == "headless":
+                log.info("rosbridge became reachable - hot-swapping from headless twin to ROS 2")
+                await self.twin.stop()
+                await self._mark_real(await fleet.get_fleet(), afresh=True)      # the twin played their part
+            self.mode = "ros"
         await self.ros.advertise(TOPIC_CMD, MSG_CMD)
         await self.ros.subscribe(TOPIC_TELEMETRY, MSG_TELEMETRY, self._ros_telemetry, queue_length=10)
         await self.ros.subscribe(TOPIC_EVENT, MSG_EVENT, self._ros_event, queue_length=50)
@@ -147,13 +155,91 @@ class BridgeManager:
             await self._send_world_load()
         await self._publish_status()
 
+    async def _real_in_use(self) -> list[str]:
+        """Real robots that are switched on. Without a farm the fleet cache is empty: then the register alone knows them."""
+        live = await fleet.get_fleet()
+        known = {rid for rid, r in (await fleet.real_robots()).items() if r["on"] and (rid in live or not live)}
+        return sorted(known | {rid for rid, st in live.items() if fleet.is_real(st) and st.get("active")})
+
     async def _ros_disconnected(self) -> None:
-        if settings.bridge_mode == "auto":
+        if settings.bridge_mode == "auto" and not await self._real_in_use():
             log.warning("rosbridge lost - falling back to headless twin")
             await self._use_headless()
         else:
             self.mode = "ros-connecting"
         await self._publish_status()
+
+    # ------------------------------------------------------------------ heartbeat
+    async def _heartbeat_loop(self) -> None:
+        n = 0
+        while True:
+            await asyncio.sleep(HEARTBEAT_S)
+            n += 1
+            try:
+                await self._beat(settle=n % 2 == 0)
+            except Exception as e:  # noqa: BLE001
+                log.warning("heartbeat failed: %s", e)
+
+    async def _beat(self, settle: bool) -> None:
+        live = await fleet.get_fleet()
+        if self.mode != "headless" and await self._mark_real(live):
+            live = await fleet.get_fleet()
+        if self.mode == "ros" and self.ros.connected:
+            await self.ros.publish(TOPIC_CMD, self._cmd_to_ros(await self._heartbeat(live)))
+        real = {rid: st for rid, st in live.items() if fleet.is_real(st)}
+        if self.mode == "ros-connecting" and settings.bridge_mode == "auto" and not await self._real_in_use():
+            await self._use_headless()      # the operator has switched the real robots off: the twin may play the fleet again
+            await self._publish_status()
+        elif real:
+            await self._watch_real(real, settle=settle)
+
+    async def _heartbeat(self, live: dict[str, dict]) -> Command:
+        """What must be true on the robot side right now (see standard_bridge.heed_heartbeat)."""
+        origin = {"lat": self.origin.lat, "lng": self.origin.lng} if self.origin else None
+        real = await fleet.real_robots()
+        return Command(kind="heartbeat", payload={"estop": await fleet.is_estopped(), "origin": origin,
+                                                  "real": {rid: r["session"] for rid, r in real.items()},
+                                                  "off": sorted({rid for rid, st in live.items() if st.get("active") is False}
+                                                                | {rid for rid, r in real.items() if not r["on"]})})
+
+    async def _mark_real(self, live: dict[str, dict], afresh: bool = False) -> bool:
+        """Put the mark back on real robots whose fleet entry was rewritten: by the twin, a deleted farm or a new plan.
+        `afresh`: have them announce themselves again, which closes whatever the twin had them do."""
+        from app.models import Robot
+
+        missing = {rid: r for rid, r in (await fleet.real_robots()).items() if rid in live and not fleet.is_real(live[rid])}
+        for rid, r in missing.items():
+            if afresh:
+                await fleet.remember_real(rid, r["on"], "")
+            fields = {"active": r["on"], "status": "idle" if r["on"] else "offline"}
+            await fleet.update_robot(rid, real=True, manual_override=True, **fields)
+            async with session_scope() as s:
+                await s.execute(update(Robot).where(Robot.id == rid).values(**fields))
+        return bool(missing)
+
+    async def stand_down_real(self, reason: str) -> None:
+        """The ground under their routes changes: real robots stop, and their orders end."""
+        ids = [] if self.mode == "headless" else list(await fleet.real_robots())
+        if not ids:
+            return
+        async with session_scope() as s:
+            await s.execute(update(Mission).where(Mission.robot_id.in_(ids), Mission.status.in_(("queued", "dispatched", "running")))
+                            .values(status="cancelled", completed_at=datetime.now(timezone.utc), result={"reason": reason}))
+        for rid in ids:
+            await self.dispatch_command(Command(kind="cancel", robot_id=rid))
+
+    async def _watch_real(self, real: dict[str, dict], settle: bool) -> None:
+        for rid, st in real.items():
+            if fleet.is_silent(st, fleet.OFFLINE_S) and st.get("status") != "offline":
+                log.warning("%s: nothing heard for %.0f s", rid, fleet.OFFLINE_S)
+                self._shown_status.pop(rid, None)
+                await fleet.update_robot(rid, status="offline", speed=0.0)
+        doing = {st["mission_id"]: rid for rid, st in real.items() if st.get("mission_id") and not fleet.is_silent(st)}
+        if settle and doing and self.mode == "ros":     # a Stop that got lost on the way: the robot still follows an order that has ended here
+            async with session_scope() as s:
+                ended = (await s.execute(select(Mission.id).where(Mission.id.in_(doing), Mission.status.in_(("cancelled", "failed"))))).scalars().all()
+            for mid in ended:
+                await self.dispatch_command(Command(kind="cancel", robot_id=doing[mid], payload={"mission_id": mid}))
 
     async def _publish_status(self) -> None:
         st = {"mode": self.mode, "ros_connected": self.ros.connected, "farm_id": self.farm_id, "t": time.time(), **self.stats}
@@ -194,19 +280,36 @@ class BridgeManager:
         self.origin = Origin(farm.centroid_lat, farm.centroid_lng)
 
     async def activate_farm(self, farm: Farm, robots: list[dict]) -> None:
+        await self.stand_down_real("the farm was changed")
         self._set_world(farm)
         await fleet.set_active_farm_id(farm.id)
-        await fleet.set_fleet(robots)
-        if self.mode == "headless":
-            await self.twin.stop()      # nothing moves (or breaks down) until everything is in line again
-            self.twin.load_world(self.world)  # type: ignore[arg-type]
-            await self._reconcile_after_twin_reset()    # every robot starts afresh: so do its missions and incidents
-            await self._send_safety()
-            self.twin.start()
+        async with self._switching:     # rosbridge may come up meanwhile: the twin must not start next to it
+            headless = self.mode == "headless"
+            await self._place_fleet(robots, {} if headless else await fleet.real_robots())
+            if headless:
+                await self.twin.stop()      # nothing moves (or breaks down) until everything is in line again
+                self.twin.load_world(self.world)  # type: ignore[arg-type]
+                await self._reconcile_after_twin_reset()    # every robot starts afresh: so do its missions and incidents
+                await self._send_safety()
+                self.twin.start()
+        if headless:
             await self._on_event(SimEvent(kind="world_loaded", payload={"source": "twin", "sections": len(self.world.get("sections") or [])}))
         elif self.ros.connected:
             await self._send_world_load()
         await self._publish_status()
+
+    async def _place_fleet(self, robots: list[dict], real: dict[str, dict]) -> None:
+        from app.models import Robot
+
+        before = await fleet.get_fleet()
+        for r in robots:        # the machines stay what they are on another farm, and one that was off stays off
+            if r["id"] in real:
+                on = bool(r["active"] and real[r["id"]]["on"])
+                r.update(real=True, manual_override=True, active=on, status="idle" if on else "offline", last_seen=before.get(r["id"], {}).get("last_seen"))
+                await fleet.remember_real(r["id"], on, "")      # it announces itself again, and with it a fault whose incident was closed
+                async with session_scope() as s:
+                    await s.execute(update(Robot).where(Robot.id == r["id"]).values(active=on, status=r["status"]))
+        await fleet.set_fleet(robots)
 
     async def _send_safety(self) -> None:
         """The zones, and an emergency stop that is still engaged: a simulator or robot that has just come up knows neither."""
@@ -335,7 +438,9 @@ class BridgeManager:
             # the tow completes (tow_complete -> clear_fault resets it).
             if status in ("stranded", "fault") and frame.robot_id in self.towed:
                 status = "towed"
-            await fleet.update_robot(frame.robot_id, broadcast=False, x=frame.x, y=frame.y, z=frame.z, lat=frame.lat,
+            changed = self._shown_status.get(frame.robot_id) != status      # the dashboards' cards follow these messages
+            self._shown_status[frame.robot_id] = status
+            await fleet.update_robot(frame.robot_id, broadcast=changed, x=frame.x, y=frame.y, z=frame.z, lat=frame.lat,
                                      lng=frame.lng, heading=frame.heading, speed=frame.speed, battery_pct=frame.battery_pct,
                                      status=status, type=frame.type, latency_ms=frame.latency_ms,
                                      mission_id=frame.mission_id, last_seen=now)

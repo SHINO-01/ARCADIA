@@ -22,6 +22,7 @@ export interface Robot {
   diagnostics?: { level: string; items: Record<string, { level: string; message: string; values?: Record<string, string> }>; message: string } | null
   latency_ms?: number
   manual_override?: boolean
+  real?: boolean                     // a physical robot, connected through the adapter
   last_seen?: number | string | null
   spec?: Record<string, unknown>
 }

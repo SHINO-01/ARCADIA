@@ -9,6 +9,8 @@ import { Bar } from './ui'
 
 const FIELD_OPS: DispatchKind[] = ['seed', 'fertilise', 'weed', 'spray', 'harvest']
 const TASKS: Record<string, DispatchKind[]> = { scout_uav: ['survey'], seeder_ugv: FIELD_OPS, cropcare_ugv: FIELD_OPS, harvester_ugv: FIELD_OPS, logistics_agv: [] }
+/** What a real machine has a tool for (dispatcher.JOBS); the simulated ones share all the work. */
+const REAL_TASKS: Record<string, DispatchKind[]> = { ...TASKS, seeder_ugv: ['seed', 'fertilise'], cropcare_ugv: ['fertilise', 'weed', 'spray'], harvester_ugv: ['harvest'] }
 const TASK_ICON: Record<string, typeof Zap> = { seed: Sprout, fertilise: Beaker, weed: Scissors, spray: SprayCan, harvest: Wheat, survey: Zap }
 const TASK_LABEL: Record<string, string> = { seed: 'Sow', fertilise: 'Fertilise', weed: 'Weed', spray: 'Spray', harvest: 'Harvest', survey: 'Survey' }
 
@@ -18,7 +20,7 @@ export function CommandBar() {
   if (!selected.length) return null
   const units = selected.map((id) => fleet[id]).filter(Boolean)
   const prim = selectedRobot ? fleet[selectedRobot] : units[0]
-  const kinds = prim ? TASKS[prim.type] ?? [] : []
+  const kinds = prim ? (prim.real ? REAL_TASKS : TASKS)[prim.type] ?? [] : []
   const run = async (label: string, fn: (id: string) => Promise<unknown>) => {
     try { await Promise.all(selected.map(fn)); notify(`${label} → ${selected.join(', ')}`, 'ok') } catch (e) { notify((e as Error).message, 'err') }
   }

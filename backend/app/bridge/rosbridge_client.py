@@ -28,6 +28,7 @@ class RosBridgeClient:
         self._task: asyncio.Task | None = None
         self._stop = asyncio.Event()
         self._connected = asyncio.Event()
+        self._open: dict[str, tuple] = {}       # subscriptions of the current connection
         self._seq = 0
         self._failures = 0
         self.on_connect: Callable[[], Awaitable[None] | None] | None = None
@@ -76,8 +77,10 @@ class RosBridgeClient:
                     log.info("Connected to rosbridge at %s", self.url)
                     for topic, mtype in self._advertised.items():
                         await self._send({"op": "advertise", "topic": topic, "type": mtype})
+                    self._open = {}
                     for topic, (mtype, _h, opts) in self._subs.items():
                         await self._send({"op": "subscribe", "topic": topic, "type": mtype, **opts})
+                        self._open[topic] = (mtype, opts)
                     if self.on_connect:
                         r = self.on_connect()
                         if asyncio.iscoroutine(r):
@@ -165,8 +168,9 @@ class RosBridgeClient:
                         queue_length: int = 1) -> None:
         opts = {"throttle_rate": throttle_ms, "queue_length": queue_length}
         self._subs[topic] = (msg_type, handler, opts)
-        if self.connected:
+        if self.connected and self._open.get(topic) != (msg_type, opts):     # asked twice, rosbridge delivers twice for a moment
             await self._send({"op": "subscribe", "topic": topic, "type": msg_type, **opts})
+            self._open[topic] = (msg_type, opts)
 
     async def call_service(self, service: str, args: dict | None = None, timeout: float = 5.0) -> dict:
         self._seq += 1

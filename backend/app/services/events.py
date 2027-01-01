@@ -8,6 +8,7 @@ book yields), then fans a compact version out to dashboards.
 from __future__ import annotations
 
 import logging
+import time
 from datetime import datetime, timezone
 
 from sqlalchemy import select, update
@@ -70,7 +71,9 @@ async def handle_event(evt: SimEvent, farm_id: str | None) -> None:
             log.info("Simulation loaded world for farm %s (%s)", farm_id, evt.payload)
         elif kind == "robot_power":
             active = bool(evt.payload.get("active", True))
-            await fleet.update_robot(evt.robot_id or "", active=active, status="idle" if active else "offline")
+            st = await fleet.update_robot(evt.robot_id or "", active=active, status="idle" if active else "offline")
+            if fleet.is_real(st):
+                await fleet.remember_real(evt.robot_id or "", active)
             async with session_scope() as s:
                 await s.execute(update(Robot).where(Robot.id == evt.robot_id).values(active=active, status="idle" if active else "offline"))
         elif kind == "robot_online":
@@ -85,11 +88,16 @@ async def _robot_online(evt: SimEvent) -> None:
     close its incidents and reset it to a clean idle state so the dispatcher can use it again."""
     if not evt.robot_id:
         return
-    active = bool(evt.payload.get("active", True))
+    active, real = bool(evt.payload.get("active", True)), bool(evt.payload.get("real"))
     # Where the controller actually is (e.g. a powered-down AGV parked in storage): every later
     # route for this unit is planned from here, so a stale position must never survive a boot.
     pose = {k: float(evt.payload[k]) for k in ("x", "y") if evt.payload.get(k) is not None}
     async with session_scope() as s:
+        if real:        # the adapter does not remember that the operator switched the robot off; we do
+            known = (await fleet.real_robots()).get(evt.robot_id, {}).get("on")
+            if known is None:
+                known = (await s.execute(select(Robot.active).where(Robot.id == evt.robot_id))).scalar_one_or_none()
+            active = active if known is None else known
         await s.execute(update(Mission).where(Mission.robot_id == evt.robot_id,
                                               Mission.status.in_(("queued", "dispatched", "running")))
                         .values(status="failed", completed_at=_now(), result={"reason": "robot controller restarted"}))
@@ -100,10 +108,15 @@ async def _robot_online(evt: SimEvent) -> None:
             status="idle" if active else "offline", active=active, fault=None, current_mission_id=None,
             battery_pct=float(evt.payload.get("battery_pct", 100.0)), **pose))
     await fleet.update_robot(evt.robot_id, status="idle" if active else "offline", active=active, fault=None,
-                             current_mission_id=None, mission_id=None, manual_override=False,
+                             current_mission_id=None, mission_id=None, real=real, last_seen=time.time(),
+                             manual_override=real,      # a real robot works by itself only after somebody pressed Auto
                              battery_pct=float(evt.payload.get("battery_pct", 100.0)), **pose)
+    if real:        # last: the robot takes orders once the heartbeat repeats its session, and by now the old ones are closed
+        await fleet.remember_real(evt.robot_id, active, str(evt.payload.get("session") or ""))
+    else:
+        await fleet.forget_real(evt.robot_id)
     await fleet.publish_dashboard({"t": "incident_resolved", "robot_id": evt.robot_id})
-    log.info("robot %s online (%s)", evt.robot_id, evt.payload.get("type"))
+    log.info("%s %s online (%s)", "REAL robot" if real else "robot", evt.robot_id, evt.payload.get("type"))
 
 
 async def _mission_status(evt: SimEvent, status: str) -> None:

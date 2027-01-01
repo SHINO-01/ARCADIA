@@ -64,4 +64,4 @@ def build_fault_command(robot_id: str, kind: str | None, params: dict | None, rn
 
 def eligible_targets(fleet: dict[str, dict]) -> list[str]:
     return [rid for rid, r in fleet.items()
-            if r.get("active", True) and r.get("status") in ("active", "idle", "returning") and not r.get("fault")]
+            if r.get("active", True) and not r.get("real") and r.get("status") in ("active", "idle", "returning") and not r.get("fault")]

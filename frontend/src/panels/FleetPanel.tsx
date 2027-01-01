@@ -58,6 +58,7 @@ function RobotCard({ r, selected, onSelect, onResume, onPower }: {
         </div>
         <div className="flex items-center gap-1.5">
           {diagLevel && diagLevel !== 'OK' && <Chip tone={diagLevel === 'ERROR' ? 'bad' : 'warn'}>{diagLevel}</Chip>}
+          {r.real && <Chip tone="warn">real</Chip>}
           {r.manual_override && <Chip tone="info">manual</Chip>}
           <span className="flex items-center gap-1 text-[11px] font-medium" style={{ color: sColor }}><Dot color={sColor} pulse={faulted || r.status === 'active'} />{r.status}</span>
         </div>

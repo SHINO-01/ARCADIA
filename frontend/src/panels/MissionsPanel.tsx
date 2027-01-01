@@ -20,7 +20,10 @@ export function MissionsPanel() {
 
   return (
     <Panel title={<span className="flex items-center gap-1.5"><ListOrdered size={12} />Dispatch queue</span>}
-      right={<button className={paused ? 'btn btn-primary' : 'btn'} onClick={async () => { await (paused ? api.resumeQueue() : api.pauseQueue()); notify(paused ? 'Automated dispatch resumed' : 'Automated dispatch paused', 'ok') }}>
+      right={<button className={paused ? 'btn btn-primary' : 'btn'} onClick={async () => {
+        try { await (paused ? api.resumeQueue() : api.pauseQueue()); notify(paused ? 'Automated dispatch resumed' : 'Automated dispatch paused', 'ok') }
+        catch (e) { notify((e as Error).message, 'err') }
+      }}>
         {paused ? <><Play size={12} />resume</> : <><Pause size={12} />pause</>}</button>}
       bodyClass="p-2">
       {paused && <div className="mb-2 rounded bg-sun/10 px-2 py-1 text-[10px] text-sun">Celery auto-dispatch is paused. Operator overrides still flow directly to robots.</div>}
