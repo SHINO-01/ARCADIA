@@ -41,11 +41,12 @@ Contents: [1. Codespaces](#1-github-codespaces-nothing-to-install) · [2. Local 
 
 | Part | Needs |
 |---|---|
-| Web stack (dashboard, API, Celery, TimescaleDB, Redis, Caddy) | Docker Engine with Compose v2, ~2 GB RAM, any OS/architecture (`setup.sh` installs Docker on Linux if it is missing) |
-| Simulation (Webots R2025a + ROS 2 Lyrical), optional | Ubuntu x86-64 desktop with a display, ~4 GB RAM; installed natively, never in Docker |
+| Web stack (dashboard, API, Celery, TimescaleDB, Redis, Caddy) | Docker Engine with Compose v2, ~2 GB RAM, any OS/architecture (`setup.sh` installs Docker on Linux if it is missing). On Windows, run everything inside WSL 2. `--demo` also needs Python 3 |
+| Simulation (Webots R2025a + ROS 2 Lyrical), optional | Ubuntu 26.04 x86-64 desktop with a display (ROS 2 Lyrical has no packages for other releases), ~4 GB RAM; installed natively, never in Docker |
 
 Without the simulation, the backend's **headless digital twin** runs the farm, the robots and the world
-model on its own (same wire protocol), so everything except the 3D view works with Docker alone.
+model on its own (same wire protocol), so the whole dashboard, the 3D farm included, works with Docker
+alone. The simulation adds real physics and Webots' own camera.
 
 ### Install
 
@@ -56,15 +57,18 @@ builds and starts the web stack):
 git clone https://github.com/SHINO-01/ARCADIA.git && ARCADIA/setup.sh
 ```
 
+It ends by printing the dashboard's address: port 8080, or the next free one. Run every other command
+in this guide inside the `ARCADIA` folder.
+
 | Option | Effect |
 |---|---|
 | `--full` | also install ROS 2 Lyrical (apt, asks for sudo) and Webots R2025a (`~/opt/webots`) and build the ROS 2 workspace; start the simulation with `make sim` |
 | `--sim-agent` | with `--full`: also install the sim agent, so `docker compose up -d` / `down` start and stop the simulation too (off by default) |
 | `--demo` | create, analyse, lay out, plant and activate a demo farm |
-| `--tunnel` | public https URL through a free Cloudflare quick tunnel (`--tunnel-token TOKEN` for your own domain) |
+| `--tunnel` | public https URL through a free Cloudflare quick tunnel (`--tunnel-token TOKEN` for your own domain; its service address in Cloudflare is `http://caddy:8088`) |
 | `--cloud` | server mode: headless digital twin only, databases on localhost only |
 | `--port N` | dashboard port (default 8080, or the next free one) |
-| `--project NAME` | Docker Compose project name, for a second install on the same machine |
+| `--project NAME` | Docker Compose project name, for a second install on the same machine; kept in that folder's `.env` |
 | `-y` | do not ask before installing Docker |
 
 Once the repository is public: `curl -fsSL https://raw.githubusercontent.com/SHINO-01/ARCADIA/main/setup.sh | bash -s -- --full`.
@@ -95,7 +99,8 @@ make sim                    # optional, second terminal: Webots + robot fleet + 
 | Dashboard | http://localhost:8080 (https on :8443 with Caddy's internal certificate) |
 | API docs | http://localhost:8080/api/docs |
 | Logs | `make logs` (API, workers, proxy), `docker compose ps` for container health |
-| Webots stream, rosbridge | :1234 and :9090 on the host, proxied by Caddy as `/webots-stream` and `/rosbridge` |
+| Webots stream | :1234 on the host, proxied by Caddy as `/webots-stream` for signed-in users |
+| rosbridge | :9090 on the host, used by the backend only. It has no sign-in of its own: keep the port behind a firewall |
 
 The dashboard's status bar shows which simulator is driving the farm: **headless twin** or
 **ROS 2 · Webots**. The backend switches to Webots by itself when `make sim` comes up and back to the
@@ -106,7 +111,7 @@ headless twin when it stops. `make sim-headless` runs Webots minimised without r
 This is the default: the simulation only runs when you start it. (If you opted into the sim agent with
 `make sim-agent-install` or `setup.sh --full --sim-agent`, remove it with `make sim-agent-uninstall` to work this way.)
 
-1. **Install once** (Ubuntu x86-64 desktop):
+1. **Install once** (Ubuntu 26.04 x86-64 desktop):
 
    ```bash
    sudo bash robotics/scripts/install_ros2_apt.sh        # ROS 2 Lyrical from apt
@@ -132,7 +137,8 @@ This is the default: the simulation only runs when you start it. (If you opted i
    ```
 
    Webots opens the farm within ~15 s and the dashboard's status bar changes from **headless twin**
-   to **ROS 2 · Webots**. If the dashboard runs on another port, pass it on: `make sim API_URL=http://localhost:8081/api`.
+   to **ROS 2 · Webots**. `make sim` takes the dashboard's port from `.env`; for a
+   dashboard elsewhere, add `API_URL=http://HOST:PORT/api`.
    The launch can also be run directly, with all its options:
 
    ```bash
@@ -159,9 +165,13 @@ minimised; `make sim-agent-logs` follows it.
 
 ### Native backend for development
 
-Instead of the API/worker containers (do not run both):
+Instead of the API/worker containers (do not run both). The script takes the database password and the
+ports from `.env`:
 
 ```bash
+python3 -m venv backend/.venv && backend/.venv/bin/pip install -r backend/requirements.txt   # once
+(cd frontend && npm ci)                                                                       # once
+docker compose stop api worker beat caddy
 docker compose up -d postgres redis
 scripts/dev_backend.sh start      # API :8000 + Celery worker + beat; logs in .run/
 cd frontend && npm run dev        # Vite :5173 proxies /api and /ws to :8000
@@ -172,14 +182,16 @@ cd frontend && npm run dev        # Vite :5173 proxies /api and /ws to :8000
 The dashboard and the API ask for a sign-in. The first account is created from
 `ARCADIA_ADMIN_USER` / `ARCADIA_ADMIN_PASSWORD` in `.env` when no users exist: **Admin / @dm1n** by
 default. It is an *admin*: it can add accounts in **Alerts → Users** with the roles *viewer* (read
-only), *operator* (every farm and fleet action) and *admin* (also accounts). Change the demo password
-before showing the farm to anyone you do not trust; `setup.sh --no-auth` (or
+only), *operator* (every farm and fleet action) and *admin* (also accounts), change a role or reset a
+password. Everyone can change their own password there. A new password, a new role or signing out ends
+the sessions it affects at once, and repeated wrong passwords are slowed down. Change the demo
+password before showing the farm to anyone you do not trust; `setup.sh --no-auth` (or
 `ARCADIA_AUTH_REQUIRED=false` in `.env`) turns the sign-in off for a private machine.
 
 ## 4. Using it
 
-1. **Set up a farm.** The first visit opens a welcome dialog: search for the place, then draw the field
-   boundary on the satellite map. The **Farm** view walks through site analysis (roads and obstacles from
+1. **Set up a farm.** The first visit opens a welcome dialog: search for the place (the search is only in this
+   dialog), then draw the field boundary on the satellite map, 0.2 to 200 hectares. The **Farm** view walks through site analysis (roads and obstacles from
    imagery, 10 years of ERA5 climate, SoilGrids soil), the adaptive bed layout, the crop choice (a
    Monte Carlo season for each crop) and activation. `make seed-demo` does all of this for a demo farm
    (North Field, an irrigated field west of Madera, California). The site analysis reports whether the
@@ -201,8 +213,9 @@ before showing the farm to anyone you do not trust; `setup.sh --no-auth` (or
    incident; a tow is dispatched only after you confirm it in the maintenance dialog.
 5. **Safety.** **E-STOP** in the status bar halts every robot and blocks dispatch until released. In
    Operations, the **Zones** panel draws keep-out and slow zones on the ground of the 3D farm (click the
-   corners, Enter or double-click to close, Esc to cancel); routes go round keep-outs and the robots
-   refuse to enter them.
+   corners, Enter or double-click to close, Esc to cancel); routes go round keep-outs, a ground robot whose way runs through a new one is stopped, beds inside one
+   wait until it is lifted, and a ground robot stops if it finds itself in one. The drone may cross one in
+   the air but is never sent into it.
 6. **Sign-in and roles.** The dashboard and API require a sign-in (`ARCADIA_AUTH_REQUIRED=true`, what
    `setup.sh` writes; `setup.sh --no-auth` or `false` in `.env` opens it). The demo account is
    **Admin / @dm1n** (`ARCADIA_ADMIN_USER` / `ARCADIA_ADMIN_PASSWORD`, created once when no users exist).
@@ -216,10 +229,10 @@ before showing the farm to anyone you do not trust; `setup.sh --no-auth` (or
    as-applied CSV (every work pass and harvest: `GET /api/farms/{id}/records.csv`), from the buttons next
    to the farm's name. ISOXML / ADAPT are not generated: the GeoJSON carries the geometry and section ids
    a converter needs.
-8. **3D models.** The farm is drawn with Poly Pizza models (crops, weeds, trees, buildings, yard,
-   robots). `node frontend/scripts/fetch_models.mjs` downloads them with a free Poly Pizza API key
-   (`POLYPIZZA_API_KEY` in `.env`) into `frontend/public/models/` with the credits file; where a model
-   is missing a plain stand-in is drawn and the browser console says which slot to fetch.
+8. **3D graphics.** Everything in the 3D farm is generated in the browser; there is nothing to download.
+   The picture adapts to the graphics chip: the corner of the view shows the frame rate and the detail
+   level (*low* to *ultra*) it settled on. To look at a single model, run `npx vite` in `frontend/` and
+   open `http://localhost:5173/lab.html`.
 
 ### The views, one by one
 
@@ -227,7 +240,7 @@ before showing the farm to anyone you do not trust; `setup.sh --no-auth` (or
 |---|---|---|
 | **1** | **Farm** | The setup wizard: draw or import the field boundary (satellite map), read the site analysis (roads, buildings, flat farmland or not, climate, soil), optimise the bed layout, choose the crop from the Monte Carlo season results, go live. Once a layout exists the field is shown in 3D here. Export buttons (GeoJSON, as-applied CSV) sit next to the farm's name. |
 | **2** | **World** | The agronomic twin: weather now and the 7-day outlook, soil water, crop stages, yield forecast (P10/P50/P90), field-operation campaigns, anomaly alerts, irrigation settings. The **Simulation** switch in the status bar opens the sandbox with speed controls and what-if scenarios. |
-| **3** | **Operations** | The farm as an RTS map. Drag, arrow keys or push the mouse to the edge to pan; wheel to zoom. Click a unit (or its card) to select it, right-click the ground to send it there, shift+right-click to lay waypoints then **Go** / **Patrol**. The command bar also arms a task (Sow, Fertilise, Weed, Spray, Harvest, Survey) that you drop on a bed section. **Zones** draws keep-out and slow zones on the ground; **E-STOP** halts the fleet. |
+| **3** | **Operations** | The farm as an RTS map. Drag, arrow keys or push the mouse to the edge to pan; wheel to zoom. Click a unit (or its card) to select it, right-click the ground to send it there, shift+right-click to lay waypoints then press the button beside the loop switch: **Patrol** while the switch is on (as it is at first), **Go** when it is off. The command bar also arms a task (Sow, Fertilise, Weed, Spray, Harvest, Survey) that you drop on a bed section. **Zones** draws keep-out and slow zones on the ground; **E-STOP** halts the fleet. |
 | **4** | **3D twin** | The same farm with the camera controls: **Map**, **Top**, **Follow** and **POV** (keys O, T, F, P), the simulated LiDAR with its bird's-eye panel and per-object detections, and Webots' own camera when the physics simulator runs. |
 | **5** | **Alerts** | Anomalies, robot incidents (acknowledge, confirm a tow), the chaos engine, the live event feed, the audit log of every action, and (admins) user accounts. |
 | **6** | **Analytics** | Harvest totals, water balance, energy, fleet statistics, the season's daily records. |
@@ -238,7 +251,7 @@ before showing the farm to anyone you do not trust; `setup.sh --no-auth` (or
 |---|---|
 | Select / add to selection | click a unit; ctrl- or shift-click adds |
 | Move | right-click the ground |
-| Waypoints then Go / Patrol | shift+right-click each point; **Go** drives once, **Patrol** loops; Backspace removes the last point |
+| Waypoints then Go / Patrol | shift+right-click each point; with the loop switch on (as it is at first) the button reads **Patrol** and repeats the lap, with it off **Go** and drives once; Backspace removes the last point |
 | Task on a bed | press the task button, click a bed section |
 | Stop / dock / hand back to automation | **S** / **H** / **Auto** |
 | Keep-out or slow zone | **Zones → Draw**, click the corners, Enter or double-click to close, Esc cancels |
@@ -253,13 +266,16 @@ before showing the farm to anyone you do not trust; `setup.sh --no-auth` (or
 * **Logs.** `docker compose logs -f api worker`; set `ARCADIA_LOG_JSON=true` for one JSON object per
   line. Every operator action is also in the audit log (`GET /api/audit`, Alerts view).
 * **Backup and restore.** `scripts/backup.sh` writes `backups/arcadia-<stamp>.tar.gz` (pg_dump of
-  TimescaleDB + the Redis snapshot); `scripts/backup.sh restore <archive>` stops the app, restores
-  both and starts it again. The satellite tile cache is not backed up (it is re-fetched).
+  TimescaleDB + the Redis snapshot); `scripts/backup.sh restore <archive>` loads the archive
+  next to the live database (which needs disk space for a second copy), stops the app, swaps the two in
+  one step, restores Redis and starts the app again. A damaged archive or an interruption before the swap changes
+  nothing and leaves no copy behind. Both commands refuse when the running stack belongs to another folder. Archives hold password hashes and the audit log: keep them private. The satellite tile cache is not backed up (it is re-fetched).
 * **Kubernetes.** `deploy/helm/arcadia` is a Helm chart: api / worker / beat / web Deployments,
   TimescaleDB and Redis StatefulSets, an Ingress routing `/api` and `/ws` to the API and `/` to the
   dashboard, readiness and liveness probes on the endpoints above. Build and push the two images
   (`docker compose build`, then tag `arcadia-backend` and `arcadia-web`), set `image.*`,
-  `ingress.host` and the secrets in `values.yaml`, `helm install arcadia deploy/helm/arcadia`.
+  `ingress.host` and the secrets in `values.yaml`, `helm install arcadia deploy/helm/arcadia`. With GitOps or
+  `helm template`, set `secrets.ARCADIA_SECRET_KEY` yourself: only `helm install` / `upgrade` can keep a generated one.
 
 ## 6. Stopping and clean-up
 
