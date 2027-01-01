@@ -70,12 +70,13 @@ class ArcadiaRobot(Node):
         self.is_uav = self.robot_type == "scout_uav"
         self.active = not name.startswith("agv")  # the AGV boots powered-down (hardware cap)
         self.home_xy: tuple[float, float] | None = None
-        self.graph = TrackGraph(None)  # the farm's track network (ground units drive on tracks only)
+        self.graph = self.tracks = TrackGraph(None)  # the farm's track network (ground units drive on tracks only)
         self._leg_key: tuple | None = None
         self.yard: list[tuple[float, float]] = []  # pad centres: masts, sheds and shelters stand here
         self._leg_from: tuple[float, float] = (0.0, 0.0)
         self.docks: list[tuple[float, float]] = []
         self.irradiance = 1.0
+        self.leaving: set[str] = set()    # keep-out zones it was reset in: it may drive out of them
         self.zones: list[dict] = []   # keep-out / slow zones (ENU rings) from the backend
         self.estop = False
 
@@ -152,7 +153,7 @@ class ArcadiaRobot(Node):
         pts = [(p.x, p.y, p.z) for p in cloud[::stride] if math.isfinite(p.x) and math.isfinite(p.y) and math.isfinite(p.z)]
         if not pts:
             return
-        h = type(header)(); h.stamp = header.stamp; h.frame_id = f"{self.name}/base_link"
+        h = type(header)(); h.stamp = header.stamp; h.frame_id = f"{self.robot_id}/base_link"
         self.pub_points.publish(point_cloud2.create_cloud_xyz32(h, pts))
 
     def on_command(self, msg: Command) -> None:
@@ -162,7 +163,8 @@ class ArcadiaRobot(Node):
                 me = next((r for r in world.get("robots", []) if r["id"] == self.robot_id), None)
                 self.docks = [(i["x"], i["y"]) for i in world.get("infrastructure", []) if str(i.get("kind", "")).endswith("dock")]
                 self.yard = [(i["x"], i["y"]) for i in world.get("infrastructure", [])]
-                self.graph = TrackGraph(world.get("track_graph"))
+                self.tracks = TrackGraph(world.get("track_graph"))
+                self.plan_graph()
                 if me:
                     home = next((i for i in world.get("infrastructure", []) if i["id"] == me.get("home")), None)
                     if home:
@@ -178,12 +180,15 @@ class ArcadiaRobot(Node):
         if msg.kind == "zones" and not msg.robot_id:
             try:
                 self.zones = [z for z in json.loads(msg.payload_json or "{}").get("zones", []) if len(z.get("xy", [])) >= 3]
+                self.plan_graph()
+                if not self.is_uav:
+                    self.b.heed_zones(self.keepouts(), self.position())
             except (ValueError, json.JSONDecodeError):
                 pass
             return
         if msg.kind == "estop" and not msg.robot_id:  # fleet emergency stop: halt now, drop the mission
             self.estop = True
-            self.b.cancel()
+            self.b.cancel("emergency stop")
             if self.motors:
                 self.set_wheels(0.0, 0.0)
             if self.active and self.b.status in ("idle", "active", "returning", "towing"):
@@ -212,11 +217,19 @@ class ArcadiaRobot(Node):
         if msg.kind in ("mission", "tow"):
             if msg.kind == "tow":
                 p["kind"] = "tow"
-            if not self.is_uav:  # reach the first waypoint along the tracks, from where we really are
-                p = join_tracks(p, self.graph, pos[0], pos[1])
-            self.b.start_mission(p, self.home_xy)
+            # reach the first waypoint along the tracks, from where we really are
+            joined = p if self.is_uav else join_tracks(p, self.graph, pos[0], pos[1])
+            if not self.active or joined is None:   # powered down, nothing would ever end this mission
+                self.emit({"kind": "mission_failed", "robot_id": self.robot_id, "mission_id": p.get("mission_id", ""), "severity": "WARN",
+                           "payload": {"reason": "robot unavailable" if not self.active else "no track route to the first waypoint", "kind": p.get("kind")}})
+                return
+            self.b.start_mission(joined, self.home_xy)
+            if not self.is_uav:
+                self.b.heed_zones(self.keepouts(), pos)     # planned just before a zone was drawn
         elif msg.kind == "cancel":
-            self.b.cancel()
+            meant = p.get("mission_id")
+            if not meant or not self.b.mission or self.b.mission.get("mission_id") == meant:   # else: not running here
+                self.b.cancel()
         elif msg.kind == "return_home":
             route = self.dock_route(pos)
             if route:
@@ -231,14 +244,18 @@ class ArcadiaRobot(Node):
                 b = float(p.get("params", {}).get("bias_m", 0.8))
                 self.glitch_bias = (b, -b * 0.6)
         elif msg.kind == "clear_fault":
+            if self.b.fault is not None and self.b.fault.kind == "geofence":
+                self.leaving = {z.get("id") for z in self.zones_at(pos)}
             self.b.clear_fault(bool(p.get("recharge", False)))
             self.jammed_wheel = None
             self.glitch_bias = (0.0, 0.0)
         elif msg.kind == "set_active":
             self.active = bool(p.get("active", True))
-            self.b.status = "idle" if self.active else "offline"
             if not self.active:
-                self.b.mission = None
+                self.b.cancel("powered down")
+                for e in self.b.drain_events():     # the control loop does not run while powered down
+                    self.emit(e)
+            self.b.status = "idle" if self.active else "offline"
             self.emit({"kind": "robot_power", "robot_id": self.robot_id, "payload": {"active": self.active}})
         elif msg.kind == "set_irradiance":
             self.irradiance = float(p.get("irradiance", 1.0))
@@ -253,10 +270,23 @@ class ArcadiaRobot(Node):
     def yaw(self) -> float:
         return self.imu.getRollPitchYaw()[2]
 
+    def keepouts(self) -> list[list]:
+        return [z["xy"] for z in self.zones if z.get("kind") == "keepout"]
+
+    def zones_at(self, p) -> list[dict]:
+        """The keep-out zones that cover a point."""
+        return [z for z in self.zones if z.get("kind") == "keepout" and point_in_ring(z["xy"], p[0], p[1])]
+
+    def plan_graph(self) -> None:
+        """The tracks this robot may use on its own: without the stretches in a keep-out zone."""
+        self.graph = self.tracks.without(self.keepouts())
+
     def dock_route(self, pos) -> list[tuple[float, float]]:
         """Route to the nearest charging dock: straight for the UAV, by track length for ground units
         (the dock with the shortest straight line can be the far side of a bed)."""
         docks = self.docks or ([self.home_xy] if self.home_xy else [])
+        if self.is_uav:     # it may fly over a zone, not land in one
+            docks = [d for d in docks if not self.zones_at(d)]
         if not docks:
             return []
         if self.is_uav or not self.graph:
@@ -266,7 +296,7 @@ class ArcadiaRobot(Node):
         best_len = math.inf
         for d in docks:
             r = self.graph.route(pos[0], pos[1], d[0], d[1])
-            if not r:
+            if not r or math.dist(r[-1], d) > self.tracks.snap(*d)[2] + 1.5:   # a zone closes the way to this dock
                 continue
             length = math.dist(pos[:2], r[0]) + sum(math.dist(a, b) for a, b in zip(r, r[1:]))
             if length < best_len:
@@ -443,8 +473,10 @@ class ArcadiaRobot(Node):
                     self.publish_odom(pos, yaw, 0.0); self.publish_state(0.0); self.publish_diag(pos, 0.0)
                 continue
             if not self.is_uav and self.b.fault is None:
-                for z in self.zones:
-                    if z.get("kind") == "keepout" and point_in_ring(z["xy"], pos[0], pos[1]):
+                inside = self.zones_at(pos)
+                self.leaving &= {z.get("id") for z in inside}
+                for z in inside:
+                    if z.get("id") not in self.leaving:
                         self.b.inject("geofence", {"zone": z.get("name") or z.get("id", "")}, pos[:2])
                         break
             # reflex: nearest charging dock by travel distance, along the tracks for ground units

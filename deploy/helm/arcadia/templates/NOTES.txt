@@ -1,6 +1,9 @@
 ARCADIA is deploying.
 
   dashboard : http{{ if .Values.ingress.tls }}s{{ end }}://{{ .Values.ingress.host }}/   (sign in: {{ .Values.env.ARCADIA_ADMIN_USER }} / the ARCADIA_ADMIN_PASSWORD secret)
+{{- if eq (toString .Values.secrets.ARCADIA_ADMIN_PASSWORD) "@dm1n" }}
+  WARNING   : the admin account uses the demo password published in the README. Change it in Alerts -> Users now.
+{{- end }}
   API docs  : /api/docs      metrics: /api/metrics      readiness: /api/ready
 
 Seed a demo farm once the api pod is ready:

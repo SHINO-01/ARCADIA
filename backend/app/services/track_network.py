@@ -37,6 +37,23 @@ class TrackNetwork:
             self._link(_key(*s.coords[0]), _key(*s.coords[1]))
         self._rebuild_index()
         self._heal()
+        self.full: TrackNetwork = self   # the network without any keep-out zone cut from it
+        self.keepouts = None             # those zones as one shape (dispatcher._network_without)
+        self._part: dict[Node, int] | None = None
+
+    def part(self, x: float, y: float) -> int:
+        """Which connected part of the network the nearest track belongs to; -1 without tracks."""
+        if self._part is None:
+            self._part = {}
+            for k, n in enumerate(list(self.adj)):
+                stack = [] if n in self._part else [n]
+                while stack:
+                    u = stack.pop()
+                    if u not in self._part:
+                        self._part[u] = k
+                        stack += [v for v, _ in self.adj[u]]
+        seg = self.snap(x, y)[1]
+        return -1 if seg is None else self._part[_key(*seg.coords[0])]
 
     def _link(self, a: Node, b: Node) -> None:
         if a == b or any(v == b for v, _ in self.adj[a]):

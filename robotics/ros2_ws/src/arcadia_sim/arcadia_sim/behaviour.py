@@ -32,6 +32,40 @@ class TrackGraph:
     def __bool__(self) -> bool:
         return bool(self.edges)
 
+    def without(self, rings: list, clearance: float = 1.0, step: float = 0.25) -> "TrackGraph":
+        """This network minus the stretches in, or within `clearance` metres of, a keep-out ring."""
+        if not rings:
+            return self
+        out = TrackGraph({"nodes": self.nodes, "edges": []})
+        for a, b in self.edges:
+            p, q = self.nodes[a], self.nodes[b]
+            n = max(1, math.ceil(math.dist(p, q) / step))
+            at = [(p[0] + (q[0] - p[0]) * i / n, p[1] + (q[1] - p[1]) * i / n) for i in range(n + 1)]
+            near = [r for r in rings if near_box(r, p, q, clearance)]
+            open_ = [not any(in_zone(r, x, y, clearance) for r in near) for x, y in at]
+            i = 0
+            while i <= n:
+                if not open_[i]:
+                    i += 1
+                    continue
+                j = i
+                while j < n and open_[j + 1]:
+                    j += 1
+                if j > i:
+                    ends = []
+                    for k, node in ((i, a), (j, b)):
+                        if k in (0, n):
+                            ends.append(node)
+                        else:
+                            out.nodes.append(at[k])
+                            ends.append(len(out.nodes) - 1)
+                    d = math.dist(at[i], at[j])
+                    out.edges.append((ends[0], ends[1]))
+                    out.adj.setdefault(ends[0], []).append((ends[1], d))
+                    out.adj.setdefault(ends[1], []).append((ends[0], d))
+                i = j + 1
+        return out
+
     def snap(self, x: float, y: float) -> tuple[tuple[float, float], int, float]:
         """Nearest point on any track leg: (point, edge index, distance)."""
         best = ((x, y), -1, math.inf)
@@ -117,18 +151,53 @@ def point_in_ring(ring: list, x: float, y: float) -> bool:
     return inside
 
 
-def join_tracks(m: dict, graph: TrackGraph, x: float, y: float, near: float = 1.5) -> dict:
+def way_crosses(ring: list, pts: list, step: float = 0.25) -> bool:
+    """Does the polyline enter the ring? A way that starts inside it is on its way out and does not count."""
+    if len(pts) < 2 or point_in_ring(ring, *pts[0][:2]):
+        return False
+    for p, q in zip(pts, pts[1:]):
+        if near_box(ring, p, q, 0.0):
+            n = max(1, math.ceil(math.dist(p[:2], q[:2]) / step))
+            if any(point_in_ring(ring, p[0] + (q[0] - p[0]) * i / n, p[1] + (q[1] - p[1]) * i / n) for i in range(1, n + 1)):
+                return True
+    return False
+
+
+def near_box(ring: list, p, q, margin: float) -> bool:
+    """Can the segment p-q come within `margin` of the ring? (bounding boxes only)"""
+    xs, ys = [c[0] for c in ring], [c[1] for c in ring]
+    return min(p[0], q[0]) <= max(xs) + margin and max(p[0], q[0]) >= min(xs) - margin and \
+        min(p[1], q[1]) <= max(ys) + margin and max(p[1], q[1]) >= min(ys) - margin
+
+
+def in_zone(ring: list, x: float, y: float, clearance: float) -> bool:
+    """Inside a ring, or closer than `clearance` to its outline."""
+    if point_in_ring(ring, x, y):
+        return True
+    for (ax, ay), (bx, by) in zip(ring, ring[1:] + ring[:1]):
+        dx, dy = bx - ax, by - ay
+        L2 = dx * dx + dy * dy
+        t = 0.0 if L2 == 0 else max(0.0, min(1.0, ((x - ax) * dx + (y - ay) * dy) / L2))
+        if math.hypot(x - ax - t * dx, y - ay - t * dy) < clearance:
+            return True
+    return False
+
+
+def join_tracks(m: dict, graph: TrackGraph, x: float, y: float, near: float = 1.5) -> dict | None:
     """Prepend an on-track approach from (x, y) to a ground mission's first waypoint, so a unit
     whose mission was planned from a stale pose still reaches it along the tracks. Shifts the
-    indices that refer into the waypoint list."""
+    indices that refer into the waypoint list. None when keep-out zones leave no way there."""
     wps = list(m.get("waypoints") or [])
     if not wps or not graph or math.hypot(wps[0]["x"] - x, wps[0]["y"] - y) < near:
         return m
-    lead = [{"x": px, "y": py, "z": 0.0} for px, py in graph.route(x, y, wps[0]["x"], wps[0]["y"])[:-1]]
+    way = graph.route(x, y, wps[0]["x"], wps[0]["y"])
+    if not way:
+        return None
+    lead = [{"x": px, "y": py, "z": 0.0} for px, py in way[:-1]]
     if not lead:
         return m
     out = {**m, "waypoints": lead + wps}
-    for k in ("pass_from", "pickup_index"):
+    for k in ("pass_from", "pickup_index", "loop_from"):
         if k in out:
             out[k] = int(out[k]) + len(lead)
     return out
@@ -216,9 +285,10 @@ class Behaviour:
 
     # ------------------------------------------------------------- commands
     def start_mission(self, m: dict, home_xy: tuple[float, float] | None) -> None:
-        if self.immobilised and m.get("kind") != "tow":
+        if self.immobilised:
             self.emit("mission_failed", "WARN", mission_id=m.get("mission_id", ""), reason="robot immobilised", kind=m.get("kind"))
             return
+        self.let_go()
         self.mission = dict(m)
         self.wp_i = 0
         self.work_until = 0.0
@@ -229,12 +299,32 @@ class Behaviour:
         self.status = "towing" if k == "tow" else "returning" if k == "charge" else "active"
         self.emit("mission_started", kind=k)
 
-    def cancel(self) -> None:
+    def heed_zones(self, rings: list, pos) -> bool:
+        """End a mission whose way ahead runs through a keep-out, before the robot gets there."""
+        m = self.mission
+        if not m:
+            return False
+        wps = m.get("waypoints") or []
+        ahead = wps[self.wp_i:] + (wps[int(m.get("loop_from", 0)):] if m.get("loop") else [])
+        way = [(pos[0], pos[1]), *((w["x"], w["y"]) for w in ahead)]
+        if not any(way_crosses(ring, way) for ring in rings):
+            return False
+        self.cancel("a keep-out zone lies on the way")
+        return True
+
+    def let_go(self) -> None:
+        """A tow cut short leaves its unit where it is."""
+        target, self.towing, self.tow_phase = self.towing, None, 0
+        if target:
+            self.emit("tow_released", "WARN", target=target)
+
+    def cancel(self, reason: str = "cancelled") -> None:
+        self.let_go()
         if self.mission:
             mid = self.mission.get("mission_id", "")
             kind = self.mission.get("kind")
             self.mission = None
-            self.emit("mission_failed", "WARN", mission_id=mid, reason="cancelled", kind=kind)
+            self.emit("mission_failed", "WARN", mission_id=mid, reason=reason, kind=kind)
         if self.status in ("active", "returning", "towing"):
             self.status = "idle"
 
@@ -263,6 +353,8 @@ class Behaviour:
             detail["latency_ms"] = self.latency_ms
         else:
             self.status = "fault"
+        if self.mission is None:
+            self.let_go()
         self.emit("fault_detected", "ERROR", mission_id=mid, **detail)
 
     def clear_fault(self, recharge: bool) -> None:
@@ -338,7 +430,7 @@ class Behaviour:
         elif kind == "patrol":
             self.wp_i += 1
             if self.wp_i >= len(wps) and m.get("loop"):
-                self.wp_i = 0
+                self.wp_i = min(int(m.get("loop_from", 0)), self.wp_i - 1)  # the lap, not the way to it
                 m["_laps"] = int(m.get("_laps", 0)) + 1
             return
         self.wp_i += 1

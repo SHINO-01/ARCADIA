@@ -17,6 +17,7 @@ look the same to the dashboard.
     <ns>/fix               sensor_msgs/NavSatFix      optional: converted to ENU with the farm origin from world_load
     <ns>/battery_state     sensor_msgs/BatteryState   percentage (0..1 or 0..100), voltage, current
     <ns>/reached           std_msgs/Bool              optional: the nav stack says the current goal is reached
+    <ns>/hitched           std_msgs/Bool              logistics AGV: true once the broken-down unit is on the hook
     /diagnostics           diagnostic_msgs/DiagnosticArray  an ERROR entry becomes an ARCADIA fault
 
   The adapter publishes arcadia_msgs/State, Battery and Event on the same topics the simulation
@@ -26,11 +27,13 @@ A waypoint counts as reached when the robot is within `goal_tolerance_m` of it o
 reports `reached`; after the last waypoint the mission is complete. Work passes (seed, weed,
 harvest ...) are reported as done when the robot leaves the last waypoint of the pass: real
 implements should publish their own completion on <ns>/reached per pass if they want finer control.
+A tow stops at the unit to fetch and goes on only when <ns>/hitched says it is on the hook.
 """
 from __future__ import annotations
 
 import json
 import math
+import re
 import time
 
 import rclpy
@@ -44,6 +47,7 @@ from sensor_msgs.msg import BatteryState, NavSatFix
 from std_msgs.msg import Bool, String
 
 from arcadia_msgs.msg import Battery, Command, Event, State
+from arcadia_sim.behaviour import way_crosses
 
 M_PER_DEG_LAT = 111_320.0
 DEFAULT_TYPE = {"uav": "scout_uav", "ugv": "seeder_ugv", "agv": "logistics_agv"}
@@ -65,6 +69,7 @@ class StandardBridge(Node):
         self.declare_parameter("odom_topic", "")                 # defaults to <ns>/odom
         self.declare_parameter("fix_topic", "")                  # defaults to <ns>/fix
         self.declare_parameter("battery_topic", "")              # defaults to <ns>/battery_state
+        self.declare_parameter("hitch_timeout_s", 600.0)         # a tow is given up when the unit is not on the hook by then
         self.declare_parameter("offline_after_s", 10.0)          # no odom for this long -> status offline
         self.robot_id = str(self.get_parameter("robot_id").value)
         self.robot_type = str(self.get_parameter("robot_type").value) or DEFAULT_TYPE.get(self.robot_id.split("-")[0], "seeder_ugv")
@@ -87,7 +92,12 @@ class StandardBridge(Node):
         self.charging = False
         self.status = "idle"
         self.fault = ""
+        self.errors: set[str] = set()      # names of this robot's diagnostics whose last level was an error
         self.estop = False
+        self.active = True    # False: switched off by the operator, takes no missions
+        self.hitch_by = 0.0   # a tow waiting at the unit: when to give up
+        self.towing = ""      # the unit on the hook
+        self.hold = True      # nothing to do: stay stopped until a mission is accepted (also after a restart of this node)
         self.mission: dict | None = None
         self.wp_i = 0
         self.reached_flag = False
@@ -107,6 +117,7 @@ class StandardBridge(Node):
         self.create_subscription(NavSatFix, p("fix_topic", "fix"), self.on_fix, sensor)
         self.create_subscription(BatteryState, p("battery_topic", "battery_state"), self.on_battery, 10)
         self.create_subscription(Bool, f"{self.ns}/reached", self.on_reached, 10)
+        self.create_subscription(Bool, f"{self.ns}/hitched", self.on_hitched, 10)
         self.create_subscription(DiagnosticArray, "/diagnostics", self.on_diag, 10)
         # ARCADIA side (same topics as the simulation's robot_controller)
         self.pub_odom = self.create_publisher(Odometry, f"{self.ns}/odom", sensor)   # only used for poses derived from NavSatFix
@@ -115,7 +126,9 @@ class StandardBridge(Node):
         self.pub_event = self.create_publisher(Event, "/arcadia/event", 50)
         self.create_subscription(Command, "/arcadia/command", self.on_command, 50)
         self.create_timer(0.5, self.tick)
-        self.pub_estop.publish(Bool(data=False))
+        # The state before a (re)start is unknown and the topic is latched, so start stopped: publishing
+        # false here would release an emergency stop that is still engaged.
+        self.sync_stop()
         self.get_logger().info(f"{self.robot_id} ({self.robot_type}) on standard interfaces under {self.ns}")
 
     # ------------------------------------------------------------------ helpers
@@ -153,9 +166,46 @@ class StandardBridge(Node):
         m.pose.orientation.z, m.pose.orientation.w = math.sin(yaw / 2), math.cos(yaw / 2)
         return m
 
-    def halt(self, engaged: bool) -> None:
-        self.pub_estop.publish(Bool(data=engaged))
-        self.pub_vel.publish(Twist())
+    def sync_stop(self) -> None:
+        """Publish whether the robot must stand still: fleet stop, a fault, or no accepted mission."""
+        stopped = self.estop or bool(self.fault) or self.hold
+        self.pub_estop.publish(Bool(data=stopped))
+        if stopped:
+            self.pub_vel.publish(Twist())
+
+    def drop_mission(self, severity: str = "WARN", **payload) -> None:
+        """Abandon the mission and make the robot stop following it."""
+        if self.mission:
+            self.emit("mission_failed", severity, kind=self.mission.get("kind"), **payload)
+        self.stand_down()
+
+    def stand_down(self) -> None:
+        """No mission any more: hold, and replace the latched plan with an empty one so neither the running
+        follower nor a late joiner drives the old path (again)."""
+        if self.towing:
+            self.emit("tow_released", target=self.towing)
+            self.towing = ""
+        self.mission = None
+        self.halt()
+
+    def halt(self) -> None:
+        self.hold = True
+        self.hitch_by = 0.0
+        self.reached_flag = False
+        path = Path()
+        path.header.stamp = self.stamp(); path.header.frame_id = self.frame
+        self.pub_plan.publish(path)
+        self.sync_stop()
+
+    def resting(self) -> str:
+        """The status without a mission."""
+        return "offline" if not self.active else "estop" if self.estop else "fault" if self.fault else "idle"
+
+    def is_mine(self, name: str) -> bool:
+        """A diagnostics entry is this robot's when one of its name segments is the robot id (so ugv-1
+        does not pick up ugv-10)."""
+        parts = re.split(r"[/:\s]+", name.lower())
+        return self.robot_id.lower() in parts or self.robot_id.lower().replace("-", "_") in parts
 
     # ------------------------------------------------------------------ robot -> ARCADIA
     def on_odom(self, m: Odometry) -> None:
@@ -195,6 +245,9 @@ class StandardBridge(Node):
         if not math.isnan(m.current):
             self.batt_a = m.current
         self.charging = m.power_supply_status == BatteryState.POWER_SUPPLY_STATUS_CHARGING
+        if self.status == "charging" and (not self.charging or self.batt_pct >= 99.5):     # full, or off the charger
+            self.status = self.resting()
+            self.emit("charged", battery_pct=round(self.batt_pct, 1))
         self.pub_batt.publish(Battery(stamp=self.stamp(), robot_id=self.robot_id, pct=float(self.batt_pct), voltage=float(self.batt_v),
                                       current_a=float(self.batt_a), power_w=float(abs(self.batt_a) * self.batt_v), solar_in_w=0.0, charging=self.charging))
 
@@ -202,23 +255,30 @@ class StandardBridge(Node):
         if m.data:
             self.reached_flag = True
 
+    def on_hitched(self, m: Bool) -> None:
+        """The unit to tow is on the hook: haul it to the drop-off."""
+        if m.data and self.hitch_by and self.mission:
+            self.towing = str(self.mission.get("target_robot", ""))
+            self.emit("tow_attached", target=self.towing)
+            self.drive_leg(self.wp_i, len(self.mission["_wps"]))
+
     def on_diag(self, m: DiagnosticArray) -> None:
-        mine = [s for s in m.status if self.robot_id in s.name or self.robot_id.replace("-", "_") in s.name]
-        err = next((s for s in mine if s.level >= 2), None)
+        mine = [s for s in m.status if self.is_mine(s.name)]
+        for s in mine:      # components report in messages of their own: a healthy battery says nothing about the motors
+            (self.errors.add if level_of(s) >= 2 else self.errors.discard)(s.name)
+        err = next((s for s in mine if level_of(s) >= 2), None)
         if err and not self.fault:
             self.fault = (err.name.split("/")[-1] or "fault").replace(" ", "_").lower()
             self.status = "fault"
-            self.emit("fault_detected", "ERROR", fault=self.fault, params={"message": err.message},
+            # it stops for this, so somebody has to fetch it, whatever the vendor calls the component
+            self.emit("fault_detected", "ERROR", fault=self.fault, requires_tow=True, params={"message": err.message},
                       x=self.pose[0] if self.pose else 0.0, y=self.pose[1] if self.pose else 0.0, battery_pct=round(self.batt_pct, 1))
-            if self.mission:
-                self.emit("mission_failed", "WARN", reason=self.fault, kind=self.mission.get("kind"))
-                self.mission = None
-            self.halt(True)
-        elif mine and not err and self.fault:
+            self.drop_mission(reason=self.fault)
+        elif self.fault and not self.errors:
             self.fault = ""
-            self.status = "idle"
+            self.status = self.resting()
             self.emit("fault_cleared", recharged=False)
-            self.halt(self.estop)
+            self.sync_stop()
 
     # ------------------------------------------------------------------ ARCADIA -> robot
     def on_command(self, msg: Command) -> None:
@@ -228,6 +288,10 @@ class StandardBridge(Node):
             if origin and not (self.get_parameter("origin_lat").value or self.get_parameter("origin_lon").value):
                 self.origin = (float(origin["lat"]), float(origin["lng"]))
                 self.get_logger().info(f"farm origin {self.origin[0]:.6f}, {self.origin[1]:.6f}")
+            me = next((r for r in (payload.get("world") or {}).get("robots", []) if r.get("id") == self.robot_id), None)
+            if me and not self.mission and self.status in ("idle", "offline"):      # a newly activated farm says who is switched on
+                self.active = bool(me.get("active", True))
+                self.status = self.resting()
             return
         if msg.kind == "zones" and not msg.robot_id:
             self.zones = [z for z in payload.get("zones", []) if len(z.get("xy", [])) >= 3]
@@ -239,45 +303,48 @@ class StandardBridge(Node):
                 poly.header.stamp = self.stamp(); poly.header.frame_id = self.frame
                 poly.polygon.points = [Point32(x=float(x), y=float(y), z=0.0) for x, y in z["xy"]]
                 self.pub_keepout.publish(poly)
+            self.heed_zones()
             return
         if msg.kind == "estop" and not msg.robot_id:
             self.estop = True
-            if self.mission:
-                self.emit("mission_failed", "WARN", reason="emergency stop", kind=self.mission.get("kind"))
-                self.mission = None
             self.status = "estop"
-            self.halt(True)
+            self.drop_mission(reason="emergency stop")
             return
         if msg.kind == "estop_release" and not msg.robot_id:
             self.estop = False
             if self.status == "estop":
-                self.status = "idle"
-            self.halt(False)
+                self.status = self.resting()
+            self.sync_stop()      # still held until the next mission
             return
         if msg.robot_id != self.robot_id:
             return
         if msg.kind in ("mission", "tow"):
-            if self.estop or self.fault:
+            if self.estop or self.fault or not self.active:
                 self.emit("mission_failed", "WARN", mission_id=payload.get("mission_id", ""), reason="robot unavailable", kind=payload.get("kind"))
                 return
             if msg.kind == "tow":
                 payload["kind"] = "tow"
             self.start_mission(payload)
+        elif msg.kind == "cancel" and self.mission and payload.get("mission_id") not in (None, "", self.mission.get("mission_id")):
+            return      # meant for a mission that is not running here
         elif msg.kind in ("cancel", "return_home"):
-            if self.mission:
-                self.emit("mission_failed", "WARN", reason="cancelled", kind=self.mission.get("kind"))
-                self.mission = None
-            self.status = "idle"
-            self.halt(self.estop)
+            self.status = self.resting()
+            self.drop_mission(reason="cancelled")
             if msg.kind == "return_home":
                 self.emit("mission_failed", "INFO", reason="return_home is the vendor stack's dock routine on a real robot", kind="charge")
         elif msg.kind == "clear_fault":
             self.fault = ""
-            self.status = "charging" if payload.get("recharge") else "idle"
+            self.errors.clear()      # a component that is still broken reports it again
+            self.status = "charging" if payload.get("recharge") and self.charging and self.resting() == "idle" else self.resting()
             self.emit("fault_cleared", recharged=bool(payload.get("recharge")))
-            self.halt(self.estop)
+            self.sync_stop()
         elif msg.kind == "set_active":
-            self.emit("robot_power", active=bool(payload.get("active", True)))
+            self.active = bool(payload.get("active", True))
+            if not self.active:
+                self.drop_mission(reason="powered down")
+            if not self.active or self.status == "offline":
+                self.status = self.resting()
+            self.emit("robot_power", active=self.active)
         elif msg.kind == "chaos":
             self.get_logger().warning("chaos injection ignored on a real robot")
 
@@ -287,9 +354,31 @@ class StandardBridge(Node):
             self.emit("mission_failed", "WARN", mission_id=m.get("mission_id", ""), reason="no usable waypoints (no ENU xy and no farm origin for lat/lng)", kind=m.get("kind"))
             return
         self.mission = {**m, "_wps": wps}
-        self.wp_i = 0
-        self.reached_flag = False
         self.status = "towing" if m.get("kind") == "tow" else "active"
+        self.drive_leg(0, self.pickup() + 1 if m.get("kind") == "tow" else len(wps))
+        self.emit("mission_started", kind=m.get("kind"))
+        self.heed_zones()
+
+    def heed_zones(self) -> None:
+        """End a ground mission whose way ahead runs through a keep-out, before the robot gets there."""
+        if not self.mission or not self.pose or self.robot_type == "scout_uav":
+            return
+        wps, m = self.mission["_wps"], self.mission
+        way = [self.pose[:2], *wps[self.wp_i:], *(wps[int(m.get("loop_from") or 0):] if m.get("loop") else [])]
+        if any(z.get("kind") == "keepout" and way_crosses(z["xy"], way) for z in self.zones):
+            self.status = self.resting()
+            self.drop_mission(reason="a keep-out zone lies on the way")
+
+    def pickup(self) -> int:
+        """Where a tow meets the unit."""
+        return min(max(int(self.mission.get("pickup_index") or 0), 0), len(self.mission["_wps"]) - 1)
+
+    def drive_leg(self, first: int, end: int) -> None:
+        """Send the robot along waypoints first..end-1 of the mission."""
+        self.wp_i, self.leg_end = first, end
+        self.reached_flag = False
+        self.hitch_by = 0.0
+        wps = self.mission["_wps"][first:end]
         path = Path()
         path.header.stamp = self.stamp(); path.header.frame_id = self.frame
         path.poses = [self.pose_msg(x, y, z, 0.0) for x, y, z in wps]
@@ -299,31 +388,46 @@ class StandardBridge(Node):
             for q in (path.poses[i - 1].pose.orientation, path.poses[i].pose.orientation):
                 q.z, q.w = math.sin(yaw / 2), math.cos(yaw / 2)
         self.pub_plan.publish(path)
-        self.pub_estop.publish(Bool(data=False))
+        self.hold = False
+        self.sync_stop()
         self.pub_goal.publish(self.pose_msg(*wps[0]))
-        self.emit("mission_started", kind=m.get("kind"))
 
     # ------------------------------------------------------------------ progress
     def tick(self) -> None:
         now = time.time()
         if self.pose and not self._announced:
             self._announced = True
-            self.emit("robot_online", type=self.robot_type, active=True, battery_pct=self.batt_pct, x=self.pose[0], y=self.pose[1])
+            self.emit("robot_online", type=self.robot_type, active=self.active, battery_pct=self.batt_pct, x=self.pose[0], y=self.pose[1])
         stale = self.last_odom and now - self.last_odom > float(self.get_parameter("offline_after_s").value)
-        if self.mission and self.pose and not stale:
+        if self.hitch_by:
+            if now > self.hitch_by:
+                self.drop_mission(reason="the unit was not reported on the hook in time")
+                self.status = self.resting()
+        elif self.mission and self.pose and not stale:
             wps = self.mission["_wps"]
             x, y, _ = wps[self.wp_i]
             if self.reached_flag or math.hypot(x - self.pose[0], y - self.pose[1]) <= self.tol:
                 self.reached_flag = False
                 self.wp_i += 1
-                if self.wp_i >= len(wps):
+                m = self.mission
+                if self.wp_i >= self.leg_end and m.get("kind") == "tow" and not self.towing:
+                    self.wait_for_hitch()
+                elif self.wp_i >= len(wps) and m.get("loop"):
+                    self.drive_leg(min(max(int(m.get("loop_from") or 0), 0), len(wps) - 1), len(wps))    # the lap, not the way to it
+                elif self.wp_i >= len(wps):
                     self.finish_mission()
                 else:
                     self.pub_goal.publish(self.pose_msg(*wps[self.wp_i]))
         status = "offline" if stale else self.status
-        self.pub_state.publish(State(stamp=self.stamp(), robot_id=self.robot_id, type=self.robot_type, status=status, active=True,
+        self.pub_state.publish(State(stamp=self.stamp(), robot_id=self.robot_id, type=self.robot_type, status=status, active=self.active,
                                      mission_id=(self.mission or {}).get("mission_id", ""), fault=self.fault, latency_ms=0.0,
                                      motor_temp_c=0.0, cpu_load=0.0))
+
+    def wait_for_hitch(self) -> None:
+        """At the unit: stand still until it is reported on the hook."""
+        self.halt()
+        self.hitch_by = time.time() + float(self.get_parameter("hitch_timeout_s").value)
+        self.get_logger().info(f"at {self.mission.get('target_robot')}: waiting for {self.ns}/hitched")
 
     def finish_mission(self) -> None:
         m = self.mission or {}
@@ -333,9 +437,15 @@ class StandardBridge(Node):
             self.emit(work, section=str(m["section"]), crop=m.get("crop", ""))
         if kind == "tow":
             self.emit("tow_complete", target=m.get("target_robot", ""))
+            self.towing = ""
         self.emit("mission_complete", kind=kind, section=m.get("section"))
-        self.mission = None
-        self.status = "idle"
+        self.status = self.resting()
+        self.stand_down()
+
+
+def level_of(status) -> int:
+    """DiagnosticStatus.level is a ROS `byte`, which rclpy delivers as a bytes object."""
+    return status.level[0] if isinstance(status.level, (bytes, bytearray)) else int(status.level)
 
 
 def main(args=None) -> None:

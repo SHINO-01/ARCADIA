@@ -688,7 +688,7 @@ class WorldEngine:
         try:
             m1, g1 = self.model.fork(1, 3), self.gen.fork(1, 4)
             day, sc = self.sim_date, list(self.scenarios)
-            self.forecast = await asyncio.to_thread(fc.season, m1, g1, day, sc, 30, 260, int(time.time()) % 10000)
+            self.forecast = await asyncio.to_thread(fc.season, m1, g1, day, sc, 30, fc.SEASON_MAX_DAYS, int(time.time()) % 10000)
             self.outlook = await asyncio.to_thread(fc.weather_outlook, g1, day, sc)
             if self.forecast.get("planted_sections"):
                 await fleet.publish_dashboard({"t": "forecast", "forecast": {k: v for k, v in self.forecast.items()

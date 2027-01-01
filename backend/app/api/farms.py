@@ -89,7 +89,7 @@ async def export_records(farm_id: str, s: AsyncSession = Depends(get_session)):
     every harvest weight, oldest first."""
     farm = await get_farm_or_404(s, farm_id)
     work = ("survey", "seed", "fertilise", "weed", "spray", "harvest")
-    ms = (await s.execute(select(Mission).where(Mission.farm_id == farm_id, Mission.kind.in_(work), Mission.status.in_(("completed", "failed")))
+    ms = (await s.execute(select(Mission).where(Mission.farm_id == farm_id, Mission.kind.in_(work), Mission.status.in_(("done", "failed")))
                           .order_by(Mission.completed_at))).scalars().all()
     rows = [{"time": (m.completed_at or m.created_at).isoformat(), "kind": m.kind, "section": m.target_section or "",
              "crop": (m.payload or {}).get("crop", ""), "robot": m.robot_id or "", "operator": m.source, "status": m.status,

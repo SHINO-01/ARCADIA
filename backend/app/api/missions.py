@@ -22,14 +22,15 @@ async def list_missions(status: str | None = None, limit: int = Query(50, le=500
 
 @router.post("/{mission_id}/cancel", response_model=MissionOut)
 async def cancel_mission(mission_id: str, s: AsyncSession = Depends(get_session)):
-    m = await s.get(Mission, mission_id)
+    m = await s.get(Mission, mission_id, with_for_update=True)     # not while a worker hands it to the robot
     if m is None:
         raise HTTPException(404, "mission not found")
     if m.status in ("done", "failed", "cancelled"):
         return m
+    given = m.status != "queued"        # a waiting mission is unknown to the robot, which may be busy with another one
     m.status = "cancelled"
     await s.commit()
-    if m.robot_id:
+    if m.robot_id and given:
         await fleet.send_command(Command(kind="cancel", robot_id=m.robot_id, payload={"mission_id": m.id}))
         await fleet.update_robot(m.robot_id, current_mission_id=None, status="idle")
     await s.refresh(m)

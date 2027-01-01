@@ -15,8 +15,16 @@ metadata:
   labels: {{- include "arcadia.labels" . | nindent 4 }}
 type: Opaque
 stringData:
+{{- $name := printf "%s-secrets" (include "arcadia.fullname" .) }}
+{{- $old := (lookup "v1" "Secret" .Release.Namespace $name).data | default dict }}
 {{- range $k, $v := .Values.secrets }}
+{{- if and (eq $k "ARCADIA_SECRET_KEY") (not $v) }}
+{{- $key := get $old $k | b64dec }}
+{{- if or (lt (len $key) 32) (contains "change-me" $key) }}{{ $key = randAlphaNum 48 }}{{ end }}   {{- /* the API refuses such keys */}}
+  {{ $k }}: {{ $key | quote }}
+{{- else }}
   {{ $k }}: {{ $v | quote }}
+{{- end }}
 {{- end }}
 ---
 apiVersion: v1

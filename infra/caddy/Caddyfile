@@ -3,27 +3,42 @@
 {
 	auto_https disable_redirects
 	admin off
+
+	# The listener for the Cloudflare tunnel: every visitor arrives from cloudflared's address, and
+	# Cloudflare puts the real one in this header. The public listeners never trust such a header.
+	servers :8088 {
+		trusted_proxies static private_ranges
+		client_ip_headers CF-Connecting-IP
+	}
 }
 
 (arcadia) {
 	encode zstd gzip
 
-	# FastAPI (REST + WebSocket upgrades are transparent in Caddy)
+	# FastAPI (REST + WebSocket upgrades are transparent in Caddy). It limits wrong passwords per client
+	# address, so it gets exactly one: the connection's, or behind the tunnel the one from Cloudflare.
 	handle /api/* {
-		reverse_proxy api:8000
+		reverse_proxy api:8000 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 	handle /ws/* {
-		reverse_proxy api:8000
+		reverse_proxy api:8000 {
+			header_up X-Forwarded-For {client_ip}
+		}
 	}
 
-	# rosbridge passthrough (optional direct channel for ROS tooling in the browser)
-	handle /rosbridge* {
-		uri strip_prefix /rosbridge
-		reverse_proxy host.docker.internal:9090
-	}
+	# rosbridge (:9090) is deliberately not proxied: it has no sign-in and accepts robot commands.
+	# Only the backend talks to it, directly.
 
-	# Webots streaming server (W3D over WebSocket) running natively on the host
+	# Webots streaming server (W3D over WebSocket) running natively on the host; same sign-in as the API
 	handle /webots-stream* {
+		forward_auth api:8000 {
+			uri /api/auth/check
+			# the check is a plain request, not a WebSocket handshake
+			header_up -Connection
+			header_up -Upgrade
+		}
 		uri strip_prefix /webots-stream
 		reverse_proxy host.docker.internal:1234
 	}
@@ -46,5 +61,10 @@
 
 localhost:443, :443 {
 	tls internal
+	import arcadia
+}
+
+# For the tunnel only. Do not publish this port: whoever reaches it can claim any address.
+http://:8088 {
 	import arcadia
 }

@@ -52,5 +52,5 @@ def test_rejects_projected_coordinates_and_junk():
 
 
 def test_records_csv():
-    csv = fieldio.records_csv([{"time": "2026-12-02T10:00:00+00:00", "kind": "seed", "section": "S1", "crop": "maize", "robot": "ugv-1", "operator": "auto", "status": "completed", "kg": "", "mission_id": "m1", "note": ""}])
+    csv = fieldio.records_csv([{"time": "2026-12-02T10:00:00+00:00", "kind": "seed", "section": "S1", "crop": "maize", "robot": "ugv-1", "operator": "auto", "status": "done", "kg": "", "mission_id": "m1", "note": ""}])
     assert csv.splitlines()[0].startswith("time,kind,section,crop,robot") and "ugv-1" in csv

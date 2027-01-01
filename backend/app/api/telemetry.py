@@ -11,16 +11,20 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.bridge.manager import bridge
+from app.core.auth import COOKIE, resolve
 from app.core.config import settings
-from app.core.db import get_session
+from app.core.db import get_session, session_scope
 from app.core.redis import CH_DASHBOARD, CH_TELEMETRY, KEY_ENERGY, get_redis
-from app.models import EnergyLog, Telemetry, YieldRecord
+from app.models import EnergyLog, Farm, Incident, Telemetry, YieldRecord
+from app.schemas import IncidentOut
 from app.services import chaos as chaos_svc
 from app.services import fleet
+from app.services import zones as zone_svc
 from app.services.world_engine import world
 
 log = logging.getLogger("arcadia.ws")
 router = APIRouter(tags=["telemetry"])
+SESSION_RECHECK_S = 15.0
 
 
 @router.get("/telemetry/{robot_id}")
@@ -92,20 +96,32 @@ async def system_status(s: AsyncSession = Depends(get_session)):
             "active_farm": await fleet.get_active_farm_id()}
 
 
+async def _open_state() -> dict:
+    """Zones and unresolved incidents, so a reloaded or reconnected dashboard shows them at once."""
+    fid = await fleet.get_active_farm_id()
+    async with session_scope() as s:
+        incidents = (await s.execute(select(Incident).where(Incident.state != "resolved").order_by(Incident.created_at.desc()).limit(50))).scalars().all()
+        farm = await s.get(Farm, fid) if fid else None
+        zones = await zone_svc.from_db(s, farm) if farm else []
+        return {"zones": zones, "incidents": [IncidentOut.model_validate(i).model_dump(mode="json") for i in incidents]}
+
+
 async def ws_telemetry(ws: WebSocket):
     """Live stream: telemetry frames + dashboard events, multiplexed on one socket."""
-    if settings.auth_required:
-        from app.core.auth import COOKIE, verify_session
-        if verify_session(ws.cookies.get(COOKIE)) is None:
-            await ws.close(code=4401)
-            return
-    await ws.accept()
+    async def allowed() -> bool:
+        return not settings.auth_required or await resolve(ws.cookies.get(COOKIE)) is not None
+
+    await ws.accept()       # accepted first: a refusal before that reaches the browser without its close code
+    if not await allowed():
+        await ws.close(code=4401)
+        return
     r = get_redis()
     ps = r.pubsub()
     await ps.subscribe(CH_TELEMETRY, CH_DASHBOARD)
     # initial snapshot
     await ws.send_text(json.dumps({"t": "snapshot", "fleet": await fleet.get_fleet(), "bridge": bridge.status(),
                                    "dispatch_paused": await fleet.is_dispatch_paused(), "estop": await fleet.is_estopped(),
+                                   **await _open_state(),
                                    "energy": [json.loads(v) for v in (await r.hgetall(KEY_ENERGY)).values()]}))
 
     async def reader():
@@ -118,17 +134,29 @@ async def ws_telemetry(ws: WebSocket):
             if data.get("t") == "ping":
                 await ws.send_text('{"t":"pong"}')
 
+    async def guard():
+        """Close the stream soon after the session ends (sign-out, expiry, account changed or deleted)."""
+        while True:
+            await asyncio.sleep(SESSION_RECHECK_S)
+            if not await allowed():
+                await ws.close(code=4401)
+                raise WebSocketDisconnect(4401)
+
     async def writer():
         async for msg in ps.listen():
             if msg.get("type") == "message":
                 await ws.send_text(msg["data"])
 
+    tasks = [asyncio.create_task(c()) for c in (reader, writer, guard)]
     try:
-        await asyncio.gather(reader(), writer())
+        await asyncio.gather(*tasks)
     except (WebSocketDisconnect, RuntimeError):
         pass
     except Exception as e:  # noqa: BLE001
         log.debug("ws closed: %s", e)
     finally:
+        for t in tasks:      # gather leaves the others running when one ends
+            t.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
         await ps.unsubscribe()
         await ps.aclose()

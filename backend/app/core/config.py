@@ -53,10 +53,11 @@ class Settings(BaseSettings):
 
     cors_origins: str = "*"
     # identity: a login is required when auth_required is true; the secret signs session cookies;
-    # the admin password creates the first admin account on start-up (setup.sh generates both)
+    # setup.sh generates it, and without a strong one the API uses a random key per start. The admin
+    # user and password create the first account on start-up, when there are no users.
     auth_required: bool = False
-    secret_key: str = "change-me-arcadia-dev-secret"
-    admin_user: str = "Admin"          # the demo sign-in; change the password in Alerts -> Users once live
+    secret_key: str = ""
+    admin_user: str = "Admin"          # the published demo sign-in; change its password in Alerts -> Users once live
     admin_password: str = "@dm1n"
 
     @property

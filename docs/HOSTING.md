@@ -36,8 +36,12 @@ telemetry socket and the 3D stream. Caddy proxies `/webots-stream` to the native
 3D view works remotely. The quick-tunnel URL changes on every restart. For a stable address:
 
 1. Add a domain to Cloudflare (the free plan is enough).
-2. In Zero Trust > Networks > Tunnels, create a tunnel with public hostname `farm.example.com` pointing to service `http://caddy:80`.
+2. In Zero Trust > Networks > Tunnels, create a tunnel with public hostname `farm.example.com` pointing to service `http://caddy:8088`.
 3. Run `./setup.sh --tunnel-token <token>`.
+
+A tunnel set up earlier with `http://caddy:80` keeps working, but then the API sees every visitor under
+one address, and 20 wrong passwords a minute from anyone block everybody's sign-in. Change the service
+address in the Cloudflare dashboard to `http://caddy:8088` (once this version runs); nothing else changes.
 
 ## Recipe B: always-on cloud demo on Oracle Always Free (free)
 

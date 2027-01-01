@@ -8,7 +8,7 @@ import random
 import time
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import and_, delete, or_, select, update
 
 from app.core.db import sync_session
 from app.core.redis import get_sync_redis
@@ -70,27 +70,107 @@ def auto_dispatch_tick() -> dict:
 
 
 def _release_queued_missions() -> list[str]:
-    """Hand queued missions (e.g. a second tow) to their robot once it is idle."""
+    """Hand queued missions (e.g. a second tow) to their robot once it is idle, one per robot."""
     fleet = sync_get_fleet()
-    paused = sync_dispatch_paused()
-    out = []
+    paused, estopped = sync_dispatch_paused(), sync_estopped()
+    out, taken, wake, spare = [], set(), [], set()
+    _reopen_abandoned_incidents()
     with sync_session() as s:
         queued = s.execute(select(Mission).where(Mission.status == "queued", Mission.robot_id.is_not(None))
                            .order_by(Mission.priority, Mission.created_at)).scalars().all()
         for m in queued:
-            if paused and m.source != "recovery":
+            if estopped or m.robot_id in taken or (paused and m.source != "recovery"):
                 continue
             st = fleet.get(m.robot_id or "", {})
-            if st.get("status") != "idle" or st.get("fault"):
+            asleep = m.kind == "tow" and st.get("status") == "offline"   # the AGV powers down between tows
+            if not (st.get("status") == "idle" or asleep) or st.get("fault"):
                 continue
             busy = s.execute(select(Mission.id).where(Mission.robot_id == m.robot_id,
                                                       Mission.status.in_(("dispatched", "running")))).first()
             if busy:
                 continue
+            if m.kind == "tow" and (why := _refresh_tow(s, m, fleet)):
+                m.status, m.completed_at, m.result = "failed", _now(), {"reason": why}
+                log.error("tow %s dropped: %s", m.id, why)
+                if not asleep:
+                    spare.add(m.robot_id)
+                continue
+            if asleep:
+                s.execute(update(Robot).where(Robot.id == m.robot_id).values(active=True, status="idle"))
+                wake.append(m.robot_id)
+            taken.add(m.robot_id)
             out.append(m.id)
+        s.flush()
+        for rid in spare - taken:       # it stayed on after its last tow for one that is off now
+            last = s.execute(select(Mission.kind, Mission.status).where(Mission.robot_id == rid, Mission.dispatched_at.is_not(None))
+                             .order_by(Mission.dispatched_at.desc()).limit(1)).first()
+            if last is None or tuple(last) != ("tow", "done") or s.execute(select(Mission.id).where(Mission.robot_id == rid, Mission.status == "queued")).first():
+                spare.discard(rid)
+        s.commit()
+    for rid in spare - taken:
+        sync_send_command(Command(kind="set_active", robot_id=rid, payload={"active": False}))
+    for rid in wake:
+        sync_send_command(Command(kind="set_active", robot_id=rid, payload={"active": True}))
+        sync_update_robot(rid, active=True, status="idle")
     for mid in out:
-        dispatch_mission.delay(mid)
+        dispatch_mission.apply_async(args=[mid], countdown=1.0 if wake else 0)
     return out
+
+
+def _reopen_abandoned_incidents() -> None:
+    """A tow that ended without delivering its unit (stopped, replaced, timed out, AGV restarted) gives the
+    incident back to the operator; it would otherwise read "recovering" for ever, with no button to try again."""
+    with sync_session() as s:
+        delivered_long_ago = and_(Mission.status == "done", Mission.completed_at < _now() - timedelta(seconds=60))  # its repair got lost
+        rows = s.execute(select(Incident, Mission).join(Mission, Mission.id == Incident.recovery_mission_id)
+                         .where(Incident.state == "recovering", or_(Mission.status.in_(("failed", "cancelled")), delivered_long_ago))).all()
+        lost = []
+        for inc, m in rows:
+            inc.state = "acknowledged"
+            lost.append((inc.id, inc.robot_id, (m.result or {}).get("reason") or m.status))
+        s.commit()
+    for iid, rid, why in lost:
+        sync_publish_dashboard({"t": "incident", "id": iid, "state": "acknowledged", "robot_id": rid})
+        sync_publish_dashboard({"t": "event", "event": {"kind": "tow_refused", "robot_id": rid, "severity": "ERROR",
+                                                        "payload": {"title": f"the tow of {rid} did not finish ({why}): dispatch it again"}}})
+
+
+def _tow_plan(s, farm: Farm, agv_xy: tuple[float, float], unit: Robot, unit_xy: tuple[float, float]) -> tuple[list[dict], dict, str]:
+    """Way along the tracks to a stranded unit and on to a bay: the Repair Station when it can be reached, else
+    the unit's home dock, else any dock. Returns (waypoints, payload values, why it is not possible)."""
+    sites = s.execute(select(Infrastructure).where(Infrastructure.farm_id == farm.id)).scalars().all()
+    bays = [i for i in sites if i.kind == "repair_station"] + [i for i in sites if i.slug == (unit.home_dock or "dock-1")] + \
+        [i for i in sites if i.kind.endswith("dock")]
+    to_unit, _ = dispatcher.ground_route(farm, *agv_xy, *unit_xy, dispatcher.PICKUP_SLACK_M)
+    if not to_unit:
+        return [], {}, "no track route to the stranded unit"
+    if not bays:
+        return to_unit, {"dropoff": None, "pickup_index": len(to_unit) - 1}, ""
+    at = to_unit[-1]                    # the winch hauls from the track, where the AGV stands
+    for b in bays:
+        to_bay, _ = dispatcher.ground_route(farm, at["x"], at["y"], b.x, b.y, dispatcher.DOCK_SLACK_M)
+        if to_bay:
+            return to_unit + to_bay, {"dropoff": b.slug, "pickup_index": len(to_unit) - 1}, ""
+    return [], {}, "no track route from the stranded unit to a repair bay or dock"
+
+
+def _xy(st: dict, robot: Robot) -> tuple[float, float]:
+    return float(st.get("x", robot.x) or 0.0), float(st.get("y", robot.y) or 0.0)
+
+
+def _refresh_tow(s, m: Mission, fleet: dict) -> str:
+    """A tow that waited was planned for where things stood then: plan it again for now. Returns why it can not run."""
+    p = m.payload or {}
+    farm, agv, unit = s.get(Farm, m.farm_id or ""), s.get(Robot, m.robot_id), s.get(Robot, p.get("target_robot") or "")
+    inc = s.get(Incident, p.get("incident_id") or "")
+    if farm is None or agv is None or unit is None:
+        return "farm or unit no longer exists"
+    if inc is None or inc.state == "resolved":
+        return "the unit runs again"
+    wps, extra, why = _tow_plan(s, farm, _xy(fleet.get(agv.id, {}), agv), unit, _xy(fleet.get(unit.id, {}), unit))
+    if not why:
+        m.waypoints, m.payload = wps, {**p, **extra}
+    return why
 
 
 @celery_app.task(name="arcadia.dispatch.mission", bind=True, max_retries=3)
@@ -100,10 +180,14 @@ def dispatch_mission(self, mission_id: str) -> dict:
         return {"skipped": "estop"}
     with sync_session() as s:
         m = s.get(Mission, mission_id)
-        if m is None or m.status not in ("queued",):
-            return {"skipped": True}
-        if not m.robot_id:
+        if m is None or not m.robot_id:
             return {"skipped": "unassigned"}
+        s.execute(select(Robot.id).where(Robot.id == m.robot_id).with_for_update())   # one order at a time per robot
+        s.refresh(m, with_for_update=True)
+        if m.status != "queued":
+            return {"skipped": True}
+        if s.execute(select(Mission.id).where(Mission.robot_id == m.robot_id, Mission.status.in_(("dispatched", "running")))).first():
+            return {"skipped": "busy"}   # a second order would silently replace the first; the queue hands it over later
         m.status = "dispatched"
         m.dispatched_at = _now()
         m.celery_task_id = self.request.id
@@ -212,60 +296,53 @@ def chaos_tick() -> dict:
 # ============================================================================ recovery
 @celery_app.task(name="arcadia.recovery.protocol")
 def recovery_protocol(incident_id: str) -> dict:
-    """Dispatch the Logistics AGV to winch a stranded unit back to its Renewable Charging Dock."""
+    """Send the Logistics AGV to winch a stranded unit to a repair bay. The tow joins the AGV's queue; the
+    queue wakes the AGV (it idles in storage, powered down, to respect the active-robot cap)."""
     with sync_session() as s:
-        inc = s.get(Incident, incident_id)
+        inc = s.execute(select(Incident).where(Incident.id == incident_id).with_for_update()).scalar_one_or_none()
         if inc is None or inc.state == "resolved":
             return {"skipped": "resolved"}
+        if inc.recovery_mission_id and s.execute(select(Mission.id).where(
+                Mission.id == inc.recovery_mission_id, Mission.status.in_(("queued", "dispatched", "running")))).first():
+            return {"skipped": "a tow is on its way"}
         stranded = s.get(Robot, inc.robot_id)
+        farm = s.get(Farm, inc.farm_id or "")
         agv = s.execute(select(Robot).where(Robot.type == "logistics_agv", Robot.farm_id == inc.farm_id)).scalars().first()
-        if stranded is None or agv is None:
-            return {"error": "no AGV in fleet"}
-        # Tow destination: the Repair Station when the plan has one, else the unit's home dock.
-        home = s.execute(select(Infrastructure).where(Infrastructure.farm_id == inc.farm_id,
-                                                      Infrastructure.kind == "repair_station")).scalars().first() or \
-            s.execute(select(Infrastructure).where(Infrastructure.farm_id == inc.farm_id,
-                                                   Infrastructure.slug == (stranded.home_dock or "dock-1"))).scalar_one_or_none()
         fleet = sync_get_fleet()
-        st = fleet.get(stranded.id, {})
-        ast = fleet.get(agv.id, {})
-        sx, sy = float(st.get("x", stranded.x)), float(st.get("y", stranded.y))
-        ax, ay = float(ast.get("x", agv.x)), float(ast.get("y", agv.y))
-        from app.services.dispatcher import ground_route
-        farm = s.get(Farm, inc.farm_id)
-        to_unit, _ = ground_route(farm, ax, ay, sx, sy)          # along the tracks to the stranded unit
-        if not to_unit:
-            log.error("recovery %s: no track route from the AGV (%.1f, %.1f) to %s (%.1f, %.1f)",
-                      incident_id, ax, ay, stranded.id, sx, sy)
-            return {"error": "no track route to the stranded unit"}
-        pickup_index = max(0, len(to_unit) - 1)
-        wps = list(to_unit)
-        if home is not None:
-            to_bay, _ = ground_route(farm, sx, sy, home.x, home.y)  # then haul it to the repair bay
-            wps += to_bay
-        agv_busy = s.execute(select(Mission.id).where(Mission.robot_id == agv.id,
-                                                      Mission.status.in_(("dispatched", "running")))).first() is not None
+        if agv is not None and stranded is not None and agv.id == stranded.id:
+            # nothing can tow the tow vehicle: the farm's crew fetches it to its bay and services it there
+            inc.state = "recovering"
+            s.commit()
+            sync_send_command(Command(kind="clear_fault", robot_id=agv.id, payload={"recharge": True}))
+            sync_publish_dashboard({"t": "incident", "id": incident_id, "state": "recovering", "robot_id": agv.id})
+            return {"serviced": agv.id}
+        wps, extra, why = [], {}, ""
+        if stranded is None or agv is None or farm is None:
+            why = "no logistics AGV in the fleet"
+        elif fleet.get(agv.id, {}).get("fault"):
+            why = f"{agv.name} has a fault itself: clear that first"
+        else:
+            wps, extra, why = _tow_plan(s, farm, _xy(fleet.get(agv.id, {}), agv), stranded, _xy(fleet.get(stranded.id, {}), stranded))
+        if why:
+            log.error("recovery %s: %s", incident_id, why)
+            inc.state = "acknowledged"  # back to the operator, who can lift the zone and try again
+            s.commit()
+            sync_publish_dashboard({"t": "incident", "id": incident_id, "state": "acknowledged", "robot_id": inc.robot_id})
+            sync_publish_dashboard({"t": "event", "event": {"kind": "tow_refused", "robot_id": inc.robot_id, "severity": "ERROR", "payload": {"title": why}}})
+            return {"error": why}
+        waits = s.execute(select(Mission.id).where(Mission.robot_id == agv.id,
+                                                   Mission.status.in_(("queued", "dispatched", "running")))).first() is not None
         m = Mission(farm_id=inc.farm_id, robot_id=agv.id, kind="tow", source="recovery", priority=0, waypoints=wps,
-                    payload={"target_robot": stranded.id, "incident_id": inc.id, "dropoff": home.slug if home else None,
-                             "pickup_index": pickup_index},
-                    note=f"Tow {stranded.name} to {home.slug if home else 'dock'}" + (" (queued behind current tow)" if agv_busy else ""))
+                    payload={"target_robot": stranded.id, "incident_id": inc.id, **extra},
+                    note=f"Tow {stranded.name} to {extra['dropoff'] or 'the nearest track'}" + (" (queued behind current tow)" if waits else ""))
         s.add(m)
         s.flush()
         inc.state = "recovering"
         inc.recovery_mission_id = m.id
-        agv.active = True
-        agv.status = agv.status if agv_busy else "idle"
         s.commit()
-        mission_id, agv_id = m.id, agv.id
-    if agv_busy:  # the dispatcher tick hands queued missions to robots as they become idle
-        sync_publish_dashboard({"t": "incident", "id": incident_id, "state": "recovering", "recovery_mission_id": mission_id})
-        return {"mission": mission_id, "queued": True}
-    # Power the AGV up (it idles in storage, powered down, to respect the active-robot cap).
-    sync_send_command(Command(kind="set_active", robot_id=agv_id, payload={"active": True}))
-    sync_update_robot(agv_id, active=True, status="idle")
+        mission_id = m.id
     sync_publish_dashboard({"t": "incident", "id": incident_id, "state": "recovering", "recovery_mission_id": mission_id})
-    dispatch_mission.apply_async(args=[mission_id], countdown=1.0)
-    return {"mission": mission_id}
+    return {"mission": mission_id, "started": mission_id in _release_queued_missions()}
 
 
 # ============================================================================ energy

@@ -28,8 +28,9 @@ dashboard cannot tell them apart.
 | `<ns>/fix` | `sensor_msgs/NavSatFix` | instead of, or as well as, `odom`: the bridge converts WGS84 to ENU with the farm origin it receives in `world_load` (or `origin_lat`/`origin_lon` parameters) and republishes `odom`. RTK is advisable for bed-level work (beds are 1.5–6 m wide). |
 | `<ns>/battery_state` | `sensor_msgs/BatteryState` | `percentage` (0–1 or 0–100), `voltage`, `current`, `power_supply_status` for charging. |
 | `<ns>/reached` | `std_msgs/Bool` | optional. `true` when the stack reports the current goal reached; otherwise the bridge uses distance (`goal_tolerance_m`). |
+| `<ns>/hitched` | `std_msgs/Bool` | logistics AGV only. A tow stops at the unit to fetch; publish `true` once it is on the hook (from the winch, or a button), and the bridge sends the way to the repair station. Without it the tow is given up after `hitch_timeout_s` and goes back to the operator. |
 | `<ns>/points` | `sensor_msgs/PointCloud2` | optional. The robot's LiDAR in its own frame (x forward, y left, z up). `telemetry_throttle` thins it to ≤ 600 points at ≤ 2 Hz (`/arcadia/scan`) and the dashboard draws the real scan around the robot in place of the simulated one. |
-| `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | optional. A status whose name contains the robot id at level `ERROR` becomes an ARCADIA fault (incident, tow if the fleet has an AGV); back to `OK` clears it. |
+| `/diagnostics` | `diagnostic_msgs/DiagnosticArray` | optional. A status with the robot id as one segment of its name (`arcadia/ugv-1/motors`) at level `ERROR` becomes an ARCADIA fault (incident, tow if the fleet has an AGV). It clears when every name that reported an error is back below `ERROR`; names may come in separate messages. |
 
 ## 2. What the robot must consume
 
@@ -37,7 +38,7 @@ dashboard cannot tell them apart.
 |---|---|---|
 | `<ns>/plan` | `nav_msgs/Path` (latched) | the whole mission: on-track waypoints to the work, then the work pass. Ground missions never leave the tramlines, headland and lanes of the layout; the drone's path is free. Use it for Nav2's `FollowPath`/`NavigateThroughPoses` or your own follower. |
 | `<ns>/goal_pose` | `geometry_msgs/PoseStamped` | the current waypoint, re-published each time the previous one is reached. For stacks that take one goal at a time (Nav2 `NavigateToPose`). |
-| `<ns>/estop` | `std_msgs/Bool` (latched) | `true` on the fleet emergency stop, a cancel, or a detected fault: stop motion now and hold until `false`. |
+| `<ns>/estop` | `std_msgs/Bool` (latched) | `true` on the fleet emergency stop, a cancel, a detected fault, the end of a mission, and whenever no mission has been accepted (including after the bridge restarts): stop motion now and hold until `false`, which comes with the next mission. With all of these `plan` is replaced by an empty path. |
 | `<ns>/cmd_vel` | `geometry_msgs/Twist` | a zero twist is published with every stop, for stacks without an e-stop input. The bridge never drives the robot otherwise. |
 | `/arcadia/keepout` | `geometry_msgs/PolygonStamped` (latched, one per zone) | keep-out zones in the farm frame. The backend already routes around them; feed them to your costmap too (Nav2 keepout filter) so a local planner cannot cut through one. |
 | `/arcadia/zones_json` | `std_msgs/String` (latched) | every zone (`keepout` and `slow` with `speed_mps`) as JSON for custom stacks. |
@@ -64,7 +65,7 @@ zones on connect, dispatches missions and reads telemetry exactly as it does for
 Parameters of `standard_bridge`: `robot_id`, `robot_type` (`scout_uav`, `seeder_ugv`,
 `cropcare_ugv`, `harvester_ugv`, `logistics_agv`; inferred from the id prefix), `goal_tolerance_m`
 (1.0), `frame_id` (`map`), `origin_lat`/`origin_lon`, `odom_topic`/`fix_topic`/`battery_topic`
-overrides, `offline_after_s` (10: no odometry for this long → `offline`).
+overrides, `offline_after_s` (10: no odometry for this long → `offline`), `hitch_timeout_s` (600).
 
 Robot ids are fleet-wide and fixed by the farm's world config (`uav-1`, `ugv-1`, `ugv-2`,
 `ugv-3`, `agv-1`); a real machine takes the id of the role it plays, and its type decides which
@@ -81,8 +82,9 @@ ros2 run arcadia_robot_adapter standard_bridge --ros-args -p robot_id:=uav-1 \
 ```
 
 Then a small node of your own turns `<ns>/goal_pose` into `/mavros/setpoint_position/local`
-(or a mission upload) and `<ns>/estop` into a `CommandBool` disarm / RTL; the altitude in the
-waypoints is above ground in metres. MAVSDK works the same way outside ROS.
+(or a mission upload) and `<ns>/estop` into a **hold (loiter)**, then a landing or RTL if it stays
+`true`. Never map it to disarm: it is also `true` after a cancel, and disarming in the air drops the
+aircraft. The altitude in the waypoints is above ground in metres. MAVSDK works the same way outside ROS.
 
 ## 5. Coordinates and safety, in one place
 
@@ -105,6 +107,8 @@ Tested: the bridge against synthetic `Odometry`, a `mission` command with two wa
 the `seeded` event for the section), the fleet `estop` (status `estop`, latched `Bool`), and a
 synthetic `PointCloud2` thinned to `/arcadia/scan`. In Webots the rovers' LiDAR publishes the
 same `PointCloud2`, so the dashboard shows the physics simulator's real scan.
+Covered by `robotics/tests` without a robot: the stop, cancel, power and fault handling, patrol laps, and a
+tow that waits for `hitched`.
 Not tested: any physical robot. Nothing in this repository has driven hardware; the contract
 above is the whole surface a vendor needs to implement, and `arcadia_sim/robot_controller` is a
 complete reference implementation of the robot side.
