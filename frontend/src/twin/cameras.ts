@@ -1,9 +1,10 @@
 /** Camera rig for the 3D twin.
  *
  * Overview and Top are an RTS map camera (think Age of Empires): a fixed tilt, no horizon ever in
- * frame, pan by dragging, by the arrow keys / WASD or by pushing the mouse against the edge of the
- * view, zoom between a close and a far limit, and the view is clamped to the farm so the camera can
- * never wander off the map. Follow is a high chase camera behind the tracked robot; POV sits on it. */
+ * frame, pan by dragging, by the arrow keys or by pushing the mouse against the edge of the
+ * view, zoom between a close and a far limit. The ground the view covers is worked out from the lens, and
+ * both the zoom and the pan are limited so that this footprint stays inside the map: its edge is never in
+ * sight. Follow is a high chase camera behind the tracked robot; POV sits on it. */
 import * as THREE from 'three'
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js'
 
@@ -13,12 +14,13 @@ export const CAM_MODES: { value: CamMode; label: string; key: string }[] = [
   { value: 'follow', label: 'Follow', key: 'F' }, { value: 'pov', label: 'POV', key: 'P' },
 ]
 
-export interface Pose { x: number; y: number; z: number; heading: number }
+export interface Pose { x: number; y: number; z: number; heading: number; airborne: boolean }
 export interface Bounds { minX: number; maxX: number; minY: number; maxY: number }
 
 const UP = new THREE.Vector3(0, 0, 1)
 const TILT = THREE.MathUtils.degToRad(44)        // overview: angle from straight down; the horizon stays well out of frame
 const TOP_TILT = THREE.MathUtils.degToRad(6)
+const OPENING = 60                               // m: the first look at the farm, close enough to tell robots, rows and plants apart
 const FOV_MAP = 38                               // a long lens flattens the perspective, as an RTS does
 const _target = new THREE.Vector3(), _want = new THREE.Vector3(), _look = new THREE.Vector3(), _fwd = new THREE.Vector3(), _off = new THREE.Vector3()
 
@@ -28,6 +30,10 @@ export class CameraRig {
   mode: CamMode = 'overview'
   private centre = new THREE.Vector3()
   private span = 300
+  private lens: 'map' | 'follow' | 'pov' = 'map'  // what the camera is set up for; follows `mode` once there is a robot to look from
+  private low = 0                                // how far the terrain drops below zero: lower ground means a wider view
+  private cover = { near: 0, far: 0, half: 0 }   // the ground in view per metre of camera distance: below, above and beside the target
+  private margin = { near: 0, far: 0, side: 0 }  // and the extra metres `low` adds
   private bounds: Bounds = { minX: -150, maxX: 150, minY: -150, maxY: 150 }
   private edge = new THREE.Vector2()             // edge-scroll push (-1..1 per axis), set from the pointer
   private lookSmooth = new THREE.Vector3()       // low-passed look-at for the chase and POV cameras (no shake from 10 Hz pose samples)
@@ -44,40 +50,54 @@ export class CameraRig {
     this.controls.screenSpacePanning = false                 // drag pans along the ground
     this.controls.mouseButtons = { LEFT: THREE.MOUSE.PAN, MIDDLE: THREE.MOUSE.DOLLY, RIGHT: THREE.MOUSE.PAN }
     this.controls.touches = { ONE: THREE.TOUCH.PAN, TWO: THREE.TOUCH.DOLLY_PAN }
+    this.controls.zoomToCursor = true
     this.controls.zoomSpeed = 1.4
     this.controls.panSpeed = 1.2
   }
 
   private start = new THREE.Vector3()
 
-  setFarm(centre: THREE.Vector3, span: number, bounds?: Bounds, start?: THREE.Vector3) {
+  setFarm(centre: THREE.Vector3, span: number, bounds?: Bounds, start?: THREE.Vector3, low = 0) {
     this.centre.copy(centre); this.span = span
     this.start.copy(start ?? centre)
     if (bounds) this.bounds = bounds
-    this.controls.minDistance = Math.max(12, span * 0.05)
-    this.controls.maxDistance = span * 0.42                  // the far limit still fills the frame with farm
+    this.low = Math.max(0, low)
+    this.controls.minDistance = 11
     this.overview()
   }
 
   private place(tilt: number, distance: number) {
+    this.lens = 'map'
     this.controls.minPolarAngle = this.controls.maxPolarAngle = tilt
     this.camera.fov = FOV_MAP
-    const at = this.mode === 'top' ? this.centre : this.start
-    this.camera.position.set(at.x, at.y - Math.sin(tilt) * distance, Math.cos(tilt) * distance)
+    this.camera.updateProjectionMatrix()
+    this.fit()
+    const at = this.mode === 'top' ? this.centre : this.start, d = Math.min(distance, this.controls.maxDistance)
+    this.camera.position.set(at.x, at.y - Math.sin(tilt) * d, Math.cos(tilt) * d)
     this.controls.target.copy(at)
     this.controls.enabled = true
-    this.camera.updateProjectionMatrix()
     this.controls.update()
+    this.clampToFarm()
   }
 
-  overview() { this.mode = 'overview'; this.controls.maxDistance = this.span * 0.42; this.place(TILT, this.span * 0.2) }   // a 1.5 m robot is ~20 px: an RTS unit at default zoom
-  top() { this.mode = 'top'; this.controls.maxDistance = this.span * 0.7; this.place(TOP_TILT, this.span * 0.62) }      // Top means the whole field
+  /** How much ground the map camera covers at its tilt, and the farthest zoom at which that still fits the map. */
+  fit() {
+    const tilt = this.controls.maxPolarAngle, v = THREE.MathUtils.degToRad(FOV_MAP / 2), c = Math.cos(tilt)
+    const far = Math.tan(tilt + v) * c - Math.sin(tilt), near = Math.sin(tilt) - Math.tan(tilt - v) * c
+    this.cover = { near, far, half: (c / Math.cos(tilt + v)) * Math.sin(v) * this.camera.aspect }        // half the width along the far edge, the widest line in view
+    const m = this.margin = { near: this.low * Math.max(0, Math.tan(v - tilt)), far: this.low * Math.tan(tilt + v), side: (this.low * Math.sin(v) * this.camera.aspect) / Math.cos(tilt + v) }
+    const b = this.bounds, room = Math.min((b.maxX - b.minX - 2 * m.side) / (2 * this.cover.half), (b.maxY - b.minY - m.near - m.far) / (near + far)) * 0.98
+    this.controls.maxDistance = Math.min(room, this.mode === 'top' ? this.span : this.span * 0.42)
+  }
+
+  overview() { this.mode = 'overview'; this.place(TILT, OPENING) }
+  top() { this.mode = 'top'; this.place(TOP_TILT, Infinity) }      // Top means as much of the field as the map edge allows
 
   setMode(mode: CamMode) {
     this.settled = false
     if (mode === 'overview') this.overview()
     else if (mode === 'top') this.top()
-    else { this.mode = mode; this.controls.enabled = false; this.camera.fov = mode === 'pov' ? 75 : 55; this.camera.updateProjectionMatrix() }
+    else this.mode = mode                                   // the lens changes in update(), as soon as there is a robot to follow
   }
 
   /** Edge scrolling: pointer position normalised to -1..1 across the view (NaN clears it). */
@@ -88,7 +108,7 @@ export class CameraRig {
 
   /** Centre the map on a point (a unit picked in the fleet list), keeping the tilt and zoom. */
   focusOn(x: number, y: number) {
-    if (this.mode !== 'overview' && this.mode !== 'top') return
+    if (this.lens !== 'map') return
     _off.set(x - this.controls.target.x, y - this.controls.target.y, 0)
     this.controls.target.add(_off); this.camera.position.add(_off)
     this.clampToFarm()
@@ -103,28 +123,42 @@ export class CameraRig {
   }
 
   private clampToFarm() {
-    const b = this.bounds, t = this.controls.target
-    const d = this.camera.position.distanceTo(this.controls.target)
-    const m = Math.min(d * 0.35, this.span * 0.12)        // keep some farm beyond the edge of the view
-    const x = THREE.MathUtils.clamp(t.x, b.minX + m, b.maxX - m), y = THREE.MathUtils.clamp(t.y, b.minY + m, b.maxY - m)
+    const b = this.bounds, t = this.controls.target, { near, far, half } = this.cover, m = this.margin
+    let d = this.camera.position.distanceTo(t)
+    if (d > this.controls.maxDistance) { this.camera.position.sub(t).multiplyScalar(this.controls.maxDistance / d).add(t); d = this.controls.maxDistance }   // the window became wider
+    const between = (v: number, lo: number, hi: number) => (lo > hi ? (lo + hi) / 2 : THREE.MathUtils.clamp(v, lo, hi))
+    const x = between(t.x, b.minX + m.side + half * d, b.maxX - m.side - half * d), y = between(t.y, b.minY + m.near + near * d, b.maxY - m.far - far * d)
     if (x !== t.x || y !== t.y) { _off.set(x - t.x, y - t.y, 0); t.add(_off); this.camera.position.add(_off) }
     if (t.z !== 0) { this.camera.position.z -= t.z; t.z = 0 }
   }
 
+  /** The circle of ground in view (for the shadow map), or null in the chase and robot views. */
+  view(): { centre: THREE.Vector3; radius: number } | null {
+    if (this.lens !== 'map') return null
+    const d = this.camera.position.distanceTo(this.controls.target), { near, far, half } = this.cover
+    return { centre: _look.copy(this.controls.target).setY(this.controls.target.y + ((far - near) / 2) * d), radius: Math.hypot(half, (near + far) / 2) * d }
+  }
+
   /** Per-frame update: `pose` of the tracked robot (null when none), `cam` its POV camera spec. */
   update(dt: number, pose: Pose | null, cam: { offset: THREE.Vector3; pitch: number } | null) {
-    if (this.mode === 'overview' || this.mode === 'top' || !pose) {
+    if (this.mode === 'overview' || this.mode === 'top' || !pose) {     // Follow and POV with nothing to follow stay a map
+      if (this.lens !== 'map') this.place(TILT, OPENING)
       if (this.edge.x || this.edge.y) this.pan(this.edge.x * dt * 1.2, -this.edge.y * dt * 1.2)
       this.controls.update()
       this.clampToFarm()
       return
+    }
+    if (this.lens !== this.mode) {
+      this.lens = this.mode; this.settled = false
+      this.controls.enabled = false
+      this.camera.fov = this.mode === 'pov' ? 75 : 55; this.camera.updateProjectionMatrix()
     }
     _fwd.set(Math.cos(pose.heading), Math.sin(pose.heading), 0)
     _target.set(pose.x, pose.y, pose.z)
     // the pose is interpolated between 10 Hz telemetry samples and the heading twitches between them:
     // both cameras follow a low-passed position and look-at instead of the raw pose
     if (this.mode === 'follow') {   // high chase camera: mostly ground in frame, the robot in the lower third
-      const back = pose.z > 2 ? 11 : 7, up = pose.z > 2 ? 7 : 4
+      const back = pose.airborne ? 11 : 7, up = pose.airborne ? 7 : 4
       _want.copy(_target).addScaledVector(_fwd, -back).add(new THREE.Vector3(0, 0, up))
       _look.copy(_target).addScaledVector(_fwd, 1.5).setZ(pose.z + 0.5)
       if (!this.settled) { this.camera.position.copy(_want); this.lookSmooth.copy(_look); this.settled = true }
@@ -132,7 +166,7 @@ export class CameraRig {
       this.lookSmooth.lerp(_look, 1 - Math.exp(-dt * 5))
       this.camera.lookAt(this.lookSmooth)
     } else {
-      const off = cam?.offset ?? new THREE.Vector3(0.6, 0, 1.2), pitch = pose.z > 2 ? (cam?.pitch ?? -0.3) - 0.12 : Math.max(cam?.pitch ?? -0.3, -0.22)   // rovers: horizon in the upper third
+      const off = cam?.offset ?? new THREE.Vector3(0.6, 0, 1.2), pitch = pose.airborne ? (cam?.pitch ?? -0.3) - 0.12 : Math.max(cam?.pitch ?? -0.3, -0.22)   // rovers: horizon in the upper third
       // offset in the robot frame -> world
       _want.set(pose.x + off.x * _fwd.x - off.y * _fwd.y, pose.y + off.x * _fwd.y + off.y * _fwd.x, pose.z + off.z)
       _look.copy(_want).addScaledVector(_fwd, 10 * Math.cos(pitch)).add(new THREE.Vector3(0, 0, 10 * Math.sin(pitch)))

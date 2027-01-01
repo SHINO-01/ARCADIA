@@ -33,3 +33,25 @@ export const lerpAngle = (a: number, b: number, k: number) => {
   while (d < -Math.PI) d += 2 * Math.PI
   return a + d * k
 }
+
+/** The farm boundary ring in ENU from the farm's GeoJSON (Feature, Polygon or FeatureCollection). */
+export function fieldRing(boundary: unknown, origin: Origin): [number, number][] | null {
+  const b = boundary as { type?: string; geometry?: { coordinates?: number[][][] }; coordinates?: number[][][]; features?: { geometry?: { coordinates?: number[][][] } }[] }
+  const coords = b?.type === 'FeatureCollection' ? b.features?.[0]?.geometry?.coordinates : b?.type === 'Feature' ? b.geometry?.coordinates : b?.coordinates
+  const ring = coords?.[0]
+  if (!ring || ring.length < 3) return null
+  return ring.map(([lng, lat]) => origin.toXY(lat, lng))
+}
+
+/** Where a ray meets the ground, by walking down the height function (the terrain mesh is too fine to raycast). */
+export function groundHit(o: { x: number; y: number; z: number }, d: { x: number; y: number; z: number }, groundAt: (x: number, y: number) => number, far = 1500): { x: number; y: number; z: number } | null {
+  let t0 = 0, t1 = 0, step = Math.max(0.5, (o.z - groundAt(o.x, o.y)) * 0.05)
+  for (; t1 < far; t0 = t1, step *= 1.05) {
+    t1 = t0 + step
+    if (o.z + d.z * t1 <= groundAt(o.x + d.x * t1, o.y + d.y * t1)) break
+  }
+  if (t1 >= far) return null
+  for (let k = 0; k < 18; k++) { const m = (t0 + t1) / 2; if (o.z + d.z * m <= groundAt(o.x + d.x * m, o.y + d.y * m)) t1 = m; else t0 = m }
+  const x = o.x + d.x * t1, y = o.y + d.y * t1
+  return { x, y, z: groundAt(x, y) }
+}

@@ -1,13 +1,13 @@
 import { useEffect, useRef, useState } from 'react'
 import { clsx } from 'clsx'
 import { FarmMap, type FarmMapHandle } from './components/FarmMap'
-import { NavRail, StatusBar } from './components/Shell'
+import { LinkBanner, NavRail, StatusBar } from './components/Shell'
 import { VIEW_KEYS } from './lib/nav'
 import { Onboarding } from './components/Onboarding'
 import { Login } from './components/Login'
 import type { Session } from './lib/types'
 import { SandboxBar, WorldView } from './views/WorldView'
-import { IncidentModal } from './panels/IncidentsPanel'
+import { IncidentCard } from './panels/IncidentsPanel'
 import { AlertsView, AnalyticsView, OpsView, PlanView, TwinView } from './views/views'
 import { api } from './lib/api'
 import { useLive } from './store/live'
@@ -37,9 +37,12 @@ export default function App() {
 
   // keyboard: 1-5 views, Esc, S stop, H dock, Backspace undo waypoint
   useEffect(() => {
+    const order = (label: string, fn: (id: string) => Promise<unknown>) => Promise.all(selected.map(fn))
+      .then(() => notify(`${label} → ${selected.join(', ')}`, 'ok')).catch((err) => notify(`${label} failed: ${(err as Error).message}`, 'err'))
     const onKey = (e: KeyboardEvent) => {
       const tag = (e.target as HTMLElement)?.tagName
       if (tag === 'INPUT' || tag === 'SELECT' || tag === 'TEXTAREA') return
+      if (e.ctrlKey || e.metaKey || e.altKey || e.repeat) return   // browser shortcuts and held keys are not orders
       if (e.key === 'Escape') { if (dispatchArm) armDispatch(null); else if (route.length) clearRoute(); else select([]) }
       if (e.key in VIEW_KEYS) {
         const v = VIEW_KEYS[e.key]
@@ -48,8 +51,8 @@ export default function App() {
         else if (live) { if (farm?.id !== live.id) useUI.getState().setFarm(live); setView(v) }
       }
       if (selected.length && view === 'ops') {
-        if (e.key === 's' || e.key === 'S') Promise.all(selected.map(api.stop)).then(() => notify('Stop', 'ok'))
-        if (e.key === 'h' || e.key === 'H') Promise.all(selected.map(api.returnHome)).then(() => notify('Return to dock', 'ok'))
+        if (e.key === 's' || e.key === 'S') order('Stop', api.stop)
+        if (e.key === 'h' || e.key === 'H') order('Return to dock', api.returnHome)
         if (e.key === 'Backspace' && route.length) popRoutePoint()
       }
     }
@@ -73,12 +76,13 @@ export default function App() {
 
   if (session === null) return <div className="flex h-full items-center justify-center bg-bg text-xs text-fg-3">Connecting…</div>
   if (session === 'error') return <div className="flex h-full items-center justify-center bg-bg text-xs text-alert">The API is not reachable. Is the stack running?</div>
-  if (needsLogin) return <Login onLogin={(user) => { setSession({ ...session, user }); setUser(user) }} />
+  if (needsLogin) return <Login demo={!!session.demo_login} onLogin={(user) => { setSession({ ...session, user }); setUser(user) }} />
   return (
     <div className="flex h-full">
       <NavRail />
       <div className="flex min-w-0 flex-1 flex-col">
         <StatusBar fps={fps} />
+        <LinkBanner />
         <SandboxBar />
         <main ref={mainRef} className="relative min-h-0 flex-1 bg-bg">
           {view === 'plan' && <PlanView drawn={drawn} onStartDraw={() => mapRef.current?.startDraw()} onClearDraw={() => { mapRef.current?.clearDraw(); setDrawn(null) }}
@@ -107,7 +111,7 @@ export default function App() {
           </div>
         </main>
       </div>
-      <IncidentModal />
+      <IncidentCard />
       {toast && <div className={clsx('anim-slide-up absolute bottom-4 left-1/2 z-50 -translate-x-1/2 rounded-md border px-3 py-2 text-xs shadow-xl',
         toast.kind === 'ok' && 'border-leaf-2 bg-panel text-leaf', toast.kind === 'err' && 'border-alert bg-panel text-alert', toast.kind === 'info' && 'border-line-2 bg-panel text-fg')}>{toast.msg}</div>}
     </div>

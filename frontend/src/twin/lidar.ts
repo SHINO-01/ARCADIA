@@ -1,8 +1,10 @@
 /** Simulated LiDAR for the POV viewport: a sweep of rays from the robot (ground rings for rovers, a
  * downward scan for the drone), rendered as distance-coloured points in the 3D scene, detection
  * boxes around what the beam hits, and a bird's-eye panel drawn on a 2D canvas. The sweep is spread
- * over several frames so a full scan costs a few milliseconds per frame. */
+ * over several frames, and the rays are tested against plain arrays of boxes (the invisible stand-ins of
+ * beds, trees, buildings and robots), so a frame's share costs well under a millisecond. */
 import * as THREE from 'three'
+import { noHit } from './gen/mesh'
 
 export interface LidarSpec { range: number; rings: number[]; azimuths: number; raysPerFrame: number; aerial: boolean }
 export const LIDAR_UGV: LidarSpec = { range: 40, rings: [-0.21, -0.1, -0.03, 0.04], azimuths: 96, raysPerFrame: 64, aerial: false }   // 4 channels, 360 deg
@@ -15,6 +17,9 @@ export interface LidarHit { x: number; y: number; z: number; d: number; kind: st
 export type SectionInfo = (instance: number) => { id: string; label: string; box: THREE.Box3 } | null
 
 const KIND_COLOUR: Record<string, string> = { building: '#f0a05a', tree: '#7ce38b', robot: '#5cc8ff', bed: '#e2b44a', yard: '#c7a4ff' }
+/** One mesh of boxes: a 'proxy' box or an instanced set. Its boxes are slots `first` .. `first + count - 1`. */
+interface Solid { mesh: THREE.Mesh; kind: string; first: number; count: number; version: number /* of the instance matrices read; -1 = moves, read it every step */ }
+const BOX = 8                                          // numbers per box: centre xyz, cos and sin of the yaw, half size xyz
 const MAX_BOXES = 8, MAX_LABELS = 3, MAX_BEV_LABELS = 4
 
 export class Lidar {
@@ -24,17 +29,22 @@ export class Lidar {
   private colours: Float32Array
   private count = 0
   private cursor = 0
-  private raycaster = new THREE.Raycaster()
-  private hits: LidarHit[] = []
-  private sweep: LidarHit[] = []
+  private hits: LidarHit[] = []                        // the finished scan: the first `count` entries (both lists are reused, sweep after sweep)
+  private sweep: LidarHit[] = []                       // the scan being made: the first `found` entries
+  private found = 0
+  private seen: THREE.Object3D[] = []                  // the targets the solids were collected from
+  private solids: Solid[] = []
+  private all = new Float64Array(0)                    // every box, in the world
+  private near = new Float64Array(0)                   // the boxes in range: like `all`, but with the sensor's position in the box's frame for the centre
+  private nearSlot = new Int32Array(0)
+  private nearCount = 0
   private detections: Detection[] = []
   private readonly total: number
   private readonly dirs: THREE.Vector3[] = []
   private boxPool: THREE.LineSegments[] = []
   private labelPool: THREE.Sprite[] = []
   readonly labels = new THREE.Group()
-  private tmp = new THREE.Vector3()
-  private origin = new THREE.Vector3()
+  private m4 = new THREE.Matrix4()
   private col = new THREE.Color()
 
   readonly spec: LidarSpec
@@ -67,43 +77,109 @@ export class Lidar {
     this.points = new THREE.Points(geom, new THREE.PointsMaterial({ size: 3, sizeAttenuation: false, vertexColors: true, transparent: true, opacity: 0.8, depthWrite: false }))   // 3 px dots at any range
     this.points.frustumCulled = false
     this.points.renderOrder = 5
-    this.raycaster.far = spec.range
+  }
+
+  /** List the boxes of the targets: what a raycaster would hit, all of them boxes that only turn about z. */
+  private collect(targets: THREE.Object3D[]) {
+    this.seen = targets; this.solids = []
+    let first = 0
+    for (const root of targets) root.traverse((o) => {
+      const mesh = o as THREE.InstancedMesh
+      if (!mesh.isMesh || mesh.raycast === noHit || !(mesh.geometry instanceof THREE.BoxGeometry)) return
+      const kind = kindOf(mesh), count = mesh.isInstancedMesh ? mesh.count : 1
+      this.solids.push({ mesh, kind, first, count, version: -1 }); first += count
+    })
+    this.all = new Float64Array(first * BOX); this.near = new Float64Array(first * BOX); this.nearSlot = new Int32Array(first)
+    for (const s of this.solids) this.read(s)
+  }
+
+  /** Read the boxes of a mesh from its matrices. */
+  private read(s: Solid) {
+    const mesh = s.mesh as THREE.InstancedMesh, { width, height, depth } = (mesh.geometry as THREE.BoxGeometry).parameters
+    mesh.updateWorldMatrix(true, false)
+    for (let i = 0, k = s.first * BOX; i < s.count; i++, k += BOX) {
+      if (mesh.isInstancedMesh) { mesh.getMatrixAt(i, this.m4); this.m4.premultiply(mesh.matrixWorld) } else this.m4.copy(mesh.matrixWorld)
+      const e = this.m4.elements, sx = Math.hypot(e[0], e[1]), sy = Math.hypot(e[4], e[5]), a = this.all
+      a[k] = e[12]; a[k + 1] = e[13]; a[k + 2] = e[14]; a[k + 3] = e[0] / sx; a[k + 4] = e[1] / sx
+      a[k + 5] = (width * sx) / 2; a[k + 6] = (height * sy) / 2; a[k + 7] = (depth * e[10]) / 2
+    }
+    if (s.kind !== 'robot') s.version = mesh.isInstancedMesh ? mesh.instanceMatrix.version : 0
+  }
+
+  /** Bring the boxes up to date (robots move, beds grow) and keep those within range of the sensor. */
+  private cull(x: number, y: number, z: number) {
+    const targets = this.targets()
+    if (targets.length !== this.seen.length || targets.some((t, i) => t !== this.seen[i])) this.collect(targets)
+    else for (const s of this.solids) if (s.version < 0 || ((s.mesh as THREE.InstancedMesh).isInstancedMesh && s.version !== (s.mesh as THREE.InstancedMesh).instanceMatrix.version)) this.read(s)
+    const { all, near } = this
+    let n = 0
+    for (let k = 0; k < all.length; k += BOX) {
+      const dx = x - all[k], dy = y - all[k + 1], dz = z - all[k + 2], c = all[k + 3], s = all[k + 4], hx = all[k + 5], hy = all[k + 6], hz = all[k + 7]
+      const reach = this.spec.range + Math.sqrt(hx * hx + hy * hy + hz * hz)
+      if (dx * dx + dy * dy + dz * dz > reach * reach) continue
+      const j = n * BOX
+      near[j] = dx * c + dy * s; near[j + 1] = dy * c - dx * s; near[j + 2] = dz; near[j + 3] = c; near[j + 4] = s; near[j + 5] = hx; near[j + 6] = hy; near[j + 7] = hz
+      this.nearSlot[n++] = k / BOX
+    }
+    this.nearCount = n
   }
 
   /** Advance the sweep from the robot pose; returns true when a full scan completed this frame. */
   step(pose: { x: number; y: number; z: number; heading: number }): boolean {
-    const ch = Math.cos(pose.heading), sh = Math.sin(pose.heading)
-    this.origin.set(pose.x, pose.y, pose.z + (this.spec.aerial ? 0 : 0.6))
-    const targets = this.targets()
+    const ch = Math.cos(pose.heading), sh = Math.sin(pose.heading), range = this.spec.range
+    const ox = pose.x, oy = pose.y, oz = pose.z + (this.spec.aerial ? 0 : 0.6), drop = this.groundAt(ox, oy) - oz
+    this.cull(ox, oy, oz)
+    const near = this.near, end = this.nearCount * BOX
     let completed = false
     for (let n = 0; n < this.spec.raysPerFrame; n++) {
-      const d = this.dirs[this.cursor]
-      this.tmp.set(d.x * ch - d.y * sh, d.x * sh + d.y * ch, d.z)
-      this.raycaster.set(this.origin, this.tmp)
-      let hit: LidarHit | null = null
-      const its = this.raycaster.intersectObjects(targets, true)
-      if (its.length) {
-        const it = its[0]
-        hit = { x: it.point.x, y: it.point.y, z: it.point.z, d: it.distance, kind: kindOf(it.object), object: it.object, instance: it.instanceId }
+      const d = this.dirs[this.cursor], dx = d.x * ch - d.y * sh, dy = d.x * sh + d.y * ch, dz = d.z, iz = 1 / (dz || 1e-12)   // never 1 / 0: a beam along a face would give Infinity - Infinity
+      let best = range, slot = -1, ground = false
+      for (let k = 0; k < end; k += BOX) {             // slab test in the frame of each box; a beam that starts inside one passes out of it
+        const c = near[k + 3], s = near[k + 4]
+        const ix = 1 / (dx * c + dy * s || 1e-12), px = -near[k] * ix, rx = Math.abs(near[k + 5] * ix)
+        let t0 = px - rx, t1 = px + rx
+        if (t0 > best || t1 < 0) continue
+        const iy = 1 / (dy * c - dx * s || 1e-12), py = -near[k + 1] * iy, ry = Math.abs(near[k + 6] * iy)
+        if (py - ry > t0) t0 = py - ry
+        if (py + ry < t1) t1 = py + ry
+        if (t0 > t1) continue
+        const pz = -near[k + 2] * iz, rz = Math.abs(near[k + 7] * iz)
+        if (pz - rz > t0) t0 = pz - rz
+        if (pz + rz < t1) t1 = pz + rz
+        if (t0 <= t1 && t0 >= 0 && t0 < best) { best = t0; slot = this.nearSlot[k / BOX] }
       }
       // the ground: analytic (the terrain mesh is too heavy to raycast per ray)
-      if (this.tmp.z < -1e-4) {
-        let t = (this.groundAt(this.origin.x, this.origin.y) - this.origin.z) / this.tmp.z
-        for (let k = 0; k < 2 && t > 0; k++) t = (this.groundAt(this.origin.x + this.tmp.x * t, this.origin.y + this.tmp.y * t) - this.origin.z) / this.tmp.z
-        if (t > 0 && t <= this.spec.range && (!hit || t < hit.d)) hit = { x: this.origin.x + this.tmp.x * t, y: this.origin.y + this.tmp.y * t, z: this.origin.z + this.tmp.z * t, d: t, kind: 'ground', object: null }
+      if (dz < -1e-4) {
+        let t = drop / dz
+        for (let k = 0; k < 2 && t > 0; k++) t = (this.groundAt(ox + dx * t, oy + dy * t) - oz) / dz
+        if (t > 0 && (slot < 0 ? t <= range : t < best)) { best = t; ground = true }
       }
-      if (hit) this.sweep.push(hit)
+      if (ground || slot >= 0) {
+        const h = this.sweep[this.found++] ??= { x: 0, y: 0, z: 0, d: 0, kind: 'ground', object: null }
+        h.x = ox + dx * best; h.y = oy + dy * best; h.z = oz + dz * best; h.d = best
+        const s = ground ? null : this.solidAt(slot)
+        h.kind = s ? s.kind : 'ground'; h.object = s ? s.mesh : null
+        h.instance = s && (s.mesh as THREE.InstancedMesh).isInstancedMesh ? slot - s.first : undefined
+      }
       this.cursor++
-      if (this.cursor >= this.total) { this.cursor = 0; this.hits = this.sweep; this.sweep = []; completed = true; this.commit() }
+      if (this.cursor >= this.total) {
+        const done = this.sweep; this.sweep = this.hits; this.hits = done
+        this.count = this.found; this.found = this.cursor = 0; completed = true; this.commit()
+      }
     }
     return completed
   }
 
+  private solidAt(slot: number): Solid {
+    let i = this.solids.length - 1
+    while (this.solids[i].first > slot) i--
+    return this.solids[i]
+  }
+
   private commit() {
     this.boxes.visible = this.labels.visible = true
-    this.count = 0
-    for (const h of this.hits) {
-      const i = this.count++
+    for (let i = 0; i < this.count; i++) {
+      const h = this.hits[i]
       this.positions[i * 3] = h.x; this.positions[i * 3 + 1] = h.y; this.positions[i * 3 + 2] = h.z + 0.04
       const t = Math.min(1, h.d / this.spec.range)
       // one calm ramp by distance (near: cyan, far: deep blue); only things that are not ground or crop keep a kind colour
@@ -115,9 +191,10 @@ export class Lidar {
     g.attributes.position.needsUpdate = true
     g.attributes.color.needsUpdate = true
     g.setDrawRange(0, this.count)
-    // detections: one box per thing the beam touched - each bed section, each tree, each building, each robot
+    // detections: one box per thing the beam touched - each bed section, each tree, each building or yard site, each robot
     const seen = new Map<string, Detection>()
-    for (const h of this.hits) {
+    for (let i = 0; i < this.count; i++) {
+      const h = this.hits[i]
       if (!h.object || h.kind === 'ground') continue
       let key: string, make: () => Detection | null
       if (h.kind === 'bed') {
@@ -132,7 +209,7 @@ export class Lidar {
         key = `${h.kind}:${root.id}${inst !== undefined ? `:${inst}` : ''}`
         const label = inst !== undefined && root.userData.instanceLabel ? (root.userData.instanceLabel as (i: number) => string)(inst)
           : (root.userData.label as string) ?? (root.userData.robotId ? `robot ${root.userData.robotId}` : h.kind)
-        make = () => ({ kind: h.kind, label, box: inst !== undefined && root.userData.instanceBox ? (root.userData.instanceBox as (i: number) => THREE.Box3)(inst) : new THREE.Box3().setFromObject(root), dist: h.d })
+        make = () => ({ kind: h.kind, label, box: inst !== undefined && root.userData.instanceBox ? (root.userData.instanceBox as (i: number) => THREE.Box3)(inst) : proxyBounds(root), dist: h.d })
       }
       const det = seen.get(key)
       if (det) det.dist = Math.min(det.dist, h.d)
@@ -179,7 +256,8 @@ export class Lidar {
     ctx.beginPath(); ctx.moveTo(size / 2, 0); ctx.lineTo(size / 2, size); ctx.moveTo(0, size / 2); ctx.lineTo(size, size / 2); ctx.stroke()
     const ch = Math.cos(-pose.heading + Math.PI / 2), sh = Math.sin(-pose.heading + Math.PI / 2)
     const toPx = (x: number, y: number): [number, number] => { const dx = x - pose.x, dy = y - pose.y; return [size / 2 + (dx * ch - dy * sh) * s, size / 2 - (dx * sh + dy * ch) * s] }
-    for (const h of this.hits) {
+    for (let i = 0; i < this.count; i++) {
+      const h = this.hits[i]
       const [px, py] = toPx(h.x, h.y)
       const t = Math.min(1, h.d / this.spec.range)
       ctx.fillStyle = h.kind === 'ground' || h.kind === 'bed' ? `hsl(${187 + 36 * t} 75% ${62 - 30 * t}%)` : KIND_COLOUR[h.kind] ?? '#fff'
@@ -232,7 +310,7 @@ export class Lidar {
     g.setDrawRange(0, n)
     this.detections = []
     this.boxes.visible = this.labels.visible = false
-    this.cursor = 0; this.sweep = []
+    this.cursor = this.found = 0
   }
 
   get objects(): Detection[] { return this.detections }
@@ -286,6 +364,13 @@ function kindOf(o: THREE.Object3D): string {
     cur = cur.parent
   }
   return 'yard'
+}
+
+/** The box round the stand-ins of an object: without the drawn model, and without a yard site's flat pad. */
+function proxyBounds(root: THREE.Object3D): THREE.Box3 {
+  const box = new THREE.Box3()
+  root.traverse((o) => { if (o.name === 'proxy') box.expandByObject(o) })
+  return box
 }
 
 function robotRoot(o: THREE.Object3D): THREE.Object3D {

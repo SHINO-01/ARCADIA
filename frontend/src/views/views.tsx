@@ -1,5 +1,5 @@
 /** View compositions for the mission-control shell. The map itself is mounted once in App. */
-import { useEffect, useState } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { api } from '../lib/api'
 import { fmt } from '../lib/format'
 import { CROP_COLORS, type AuditRow, type UserRow } from '../lib/types'
@@ -10,7 +10,7 @@ import { Legend, TimeChart } from '../components/charts'
 import { fmtDate, worldApi } from '../lib/world'
 import { useWorld } from '../store/world'
 import { clsx } from 'clsx'
-import { Activity, Droplets, ShieldCheck, Sprout, Trash2, UserRound, Wheat } from 'lucide-react'
+import { Activity, Droplets, KeyRound, ShieldCheck, Sprout, Trash2, UserRound, Wheat } from 'lucide-react'
 import { Twin3D } from '../twin/Twin3D'
 import { FarmSetup } from '../panels/FarmSetup'
 import { FleetPanel } from '../panels/FleetPanel'
@@ -18,23 +18,24 @@ import { MissionsPanel } from '../panels/MissionsPanel'
 import { IncidentsPanel } from '../panels/IncidentsPanel'
 import { EnergyPanel } from '../panels/EnergyPanel'
 import { ChaosPanel } from '../panels/ChaosPanel'
-import { FeedPanel } from '../panels/FeedPanel'
+import { FeedPanel, eventKind } from '../panels/FeedPanel'
 
 /* ------------------------------------------------------------------ Plan */
 /** Placeholder the single map instance is positioned over (see App). */
 export function MapSlot() {
   const setMapSlot = useUI((s) => s.setMapSlot)
-  return <div ref={setMapSlot} className="min-h-0 rounded-lg border border-line bg-panel" />
+  return <div ref={setMapSlot} className="min-h-0 min-w-0 rounded-lg border border-line bg-panel" />
 }
 
 export function PlanView({ drawn, onStartDraw, onClearDraw, onImported }: { drawn: { feature: GeoJSON.Feature<GeoJSON.Polygon>; areaM2: number } | null; onStartDraw: () => void; onClearDraw: () => void; onImported: (feature: GeoJSON.Feature<GeoJSON.Polygon>, areaM2: number) => void }) {
   const farm = useUI((s) => s.farm)
   // the satellite map is for drawing the boundary and checking the site; once a layout exists the farm is shown in 3D
+  const loaded = useUI((s) => s.farmsLoaded)
   const showMap = !farm?.plan
   return (
     <div className="grid h-full gap-3 p-3" style={{ gridTemplateColumns: '380px 1fr' }}>
       <FarmSetup drawn={drawn} onStartDraw={onStartDraw} onClearDraw={onClearDraw} onImported={onImported} />
-      {showMap ? <MapSlot /> : <div className="min-h-0"><Twin3D /></div>}
+      {!loaded ? <div className="panel" /> : showMap ? <MapSlot /> : <div className="min-h-0 min-w-0"><Twin3D /></div>}
     </div>
   )
 }
@@ -47,10 +48,10 @@ export function OpsView() {
       <div className="flex min-h-0 flex-col gap-2">
         <FleetPanel />
         <div className="h-40 shrink-0"><Panel title="Live ticker" bodyClass="p-0">
-          <ul className="divide-y divide-line/60">{feed.slice(0, 6).map((e) => <li key={e.id} className="flex items-center gap-2 px-3 py-1 text-[10px] text-fg-2"><span className="mono text-fg-3">{fmt.time(e.t / 1000)}</span><span className="font-medium">{e.kind}</span><span className="mono text-fg-3">{e.robot_id}</span></li>)}</ul>
+          <ul className="divide-y divide-line/60">{feed.slice(0, 6).map((e) => <li key={e.id} className="flex items-center gap-2 px-3 py-1 text-[10px] text-fg-2"><span className="mono text-fg-3">{fmt.time(e.t / 1000)}</span><span className="font-medium">{eventKind(e)}</span><span className="mono text-fg-3">{e.robot_id}</span></li>)}</ul>
         </Panel></div>
       </div>
-      <div className="min-h-0"><Twin3D rts /></div>
+      <div className="min-h-0 min-w-0"><Twin3D rts /></div>
     </div>
   )
 }
@@ -64,13 +65,35 @@ export function TwinView() {
 export function AlertsView() {
   const user = useUI((s) => s.user)
   return (
-    <div className="grid h-full gap-3 p-3" style={{ gridTemplateColumns: '1.1fr 1fr 1fr', gridTemplateRows: '1fr 1fr' }}>
+    <div className="grid h-full gap-3 p-3" style={{ gridTemplateColumns: 'minmax(0, 1.1fr) minmax(0, 1fr) minmax(0, 1fr)', gridTemplateRows: 'minmax(0, 1fr) minmax(0, 1fr)' }}>
       <div className="row-span-2 min-h-0"><AnomalyHistory /></div>
       <div className="min-h-0"><IncidentsPanel /></div>
       <div className="min-h-0"><ChaosPanel /></div>
       <div className="min-h-0"><FeedPanel /></div>
-      <div className="min-h-0">{user?.role === 'admin' ? <div className="grid h-full grid-rows-2 gap-3"><div className="min-h-0"><AuditPanel /></div><div className="min-h-0"><UsersPanel /></div></div> : <AuditPanel />}</div>
+      <div className="min-h-0">{user?.role === 'admin' ? <div className="grid h-full grid-cols-[minmax(0,1fr)] grid-rows-2 gap-3"><div className="min-h-0"><AuditPanel /></div><div className="min-h-0"><UsersPanel /></div></div> : <div className="flex h-full flex-col">{user && <div><OwnPassword /></div>}<div className="min-h-0 flex-1"><AuditPanel /></div></div>}</div>
     </div>
+  )
+}
+
+/** Change your own password (any signed-in user). Other sessions of the account end. */
+function OwnPassword() {
+  const notify = useUI((s) => s.notify)
+  const [f, setF] = useState({ current: '', next: '' })
+  const [open, setOpen] = useState(false)
+  const close = () => { setF({ current: '', next: '' }); setOpen(false) }
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    try { await api.changePassword(f.current, f.next); close(); notify('Password changed; other sessions are signed out', 'ok') } catch (err) { notify((err as Error).message, 'err') }
+  }
+  const field = 'w-28 rounded-md border border-line-2 bg-bg px-2 py-1 text-[11px] text-fg outline-none focus:border-leaf'
+  if (!open) return <button className="btn mb-2" onClick={() => setOpen(true)}><KeyRound size={12} />Change my password</button>
+  return (
+    <form onSubmit={save} className="mb-2 flex flex-wrap items-center gap-1.5">
+      <input className={field} type="password" autoComplete="current-password" aria-label="Current password" placeholder="current" value={f.current} onChange={(e) => setF({ ...f, current: e.target.value })} />
+      <input className={field} type="password" autoComplete="new-password" aria-label="New password" placeholder="new (8+)" value={f.next} onChange={(e) => setF({ ...f, next: e.target.value })} />
+      <button className="btn btn-solid" disabled={!f.current || f.next.length < 8}>Save</button>
+      <button type="button" className="btn" onClick={close}>Cancel</button>
+    </form>
   )
 }
 
@@ -89,13 +112,24 @@ function UsersPanel() {
     if (!window.confirm(`Delete the account ${u.username}?`)) return
     try { await api.deleteUser(u.id); notify(`User ${u.username} deleted`, 'ok'); load() } catch (e) { notify((e as Error).message, 'err') }
   }
+  const patch = async (u: UserRow, body: { role?: string; password?: string }, done: string) => {
+    try { await api.updateUser(u.id, body); notify(done, 'ok') } catch (e) { notify((e as Error).message, 'err') }
+    load()
+  }
+  const resetPassword = (u: UserRow) => {
+    const password = window.prompt(`New password for ${u.username} (8 or more characters). They are signed out everywhere.`)
+    if (password) patch(u, { password }, `Password of ${u.username} reset`)
+  }
   const field = 'rounded-md border border-line-2 bg-bg px-2 py-1 text-[11px] text-fg outline-none focus:border-leaf'
   return (
     <Card title="Users" icon={<UserRound size={15} />} right={<Chip>{rows.length}</Chip>}>
+      <OwnPassword />
       <ul className="space-y-1">{rows.map((u) => (
         <li key={u.id} className="flex items-center gap-2 rounded-md bg-panel-2/40 px-2 py-1 text-[11px]">
-          <span className="font-semibold text-fg">{u.username}</span><Chip tone={u.role === 'admin' ? 'warn' : u.role === 'operator' ? 'ok' : undefined}>{u.role}</Chip>
-          {u.id === me?.id && <span className="text-fg-3">you</span>}
+          <span className="font-semibold text-fg">{u.username}</span>{u.id === me?.id
+            ? <><Chip tone="warn">{u.role}</Chip><span className="text-fg-3">you</span></>
+            : <><select aria-label={`Role of ${u.username}`} className={field} value={u.role} onChange={(e) => patch(u, { role: e.target.value }, `${u.username} is now ${e.target.value}`)}><option value="viewer">viewer</option><option value="operator">operator</option><option value="admin">admin</option></select>
+              <button className="btn-ghost" title="Reset password" aria-label={`Reset the password of ${u.username}`} onClick={() => resetPassword(u)}><KeyRound size={12} /></button></>}
           <button className="btn-ghost ml-auto" title="Delete account" disabled={u.id === me?.id} onClick={() => remove(u)}><Trash2 size={12} /></button>
         </li>))}</ul>
       <div className="mt-2 flex items-center gap-1.5">

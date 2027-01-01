@@ -1,5 +1,5 @@
-/** Terrain for the 3D twin: the world model's elevation grid as a mesh, draped with the same
- * satellite tiles the 2D map uses (Esri World Imagery), stitched into one texture. */
+/** Heights for the 3D twin from the world model's elevation grid, and the satellite photo of the farm
+ * (the Esri World Imagery tiles the boundary map uses, stitched into one texture). */
 import * as THREE from 'three'
 import { Origin, mercatorPx } from './geo'
 import type { TerrainGrid, WorldConfig } from '../lib/world'
@@ -32,7 +32,7 @@ function loadTile(url: string): Promise<HTMLImageElement | null> {
 }
 
 /** Satellite texture covering the terrain bounds; returns the texture and a uv mapper for ENU points. */
-async function satelliteTexture(bounds: WorldConfig['terrain'], origin: Origin) {
+export async function satelliteTexture(bounds: WorldConfig['terrain'], origin: Origin) {
   const corners = [[bounds.min_x, bounds.min_y], [bounds.max_x, bounds.min_y], [bounds.min_x, bounds.max_y], [bounds.max_x, bounds.max_y]]
     .map(([x, y]) => origin.toLatLng(x, y))
   let zoom = 18
@@ -62,27 +62,4 @@ async function satelliteTexture(bounds: WorldConfig['terrain'], origin: Origin) 
     return [(px - tx0 * 256) / w, 1 - (py - ty0 * 256) / h]
   }
   return { texture, uv }
-}
-
-export async function buildTerrain(bounds: WorldConfig['terrain'], grid: TerrainGrid | null, origin: Origin): Promise<THREE.Mesh> {
-  const width = bounds.max_x - bounds.min_x, height = bounds.max_y - bounds.min_y
-  const segX = Math.min(120, Math.max(16, Math.round(width / 6))), segY = Math.min(120, Math.max(16, Math.round(height / 6)))  // ~15k triangles
-  const geom = new THREE.PlaneGeometry(width, height, segX, segY)
-  geom.translate((bounds.min_x + bounds.max_x) / 2, (bounds.min_y + bounds.max_y) / 2, 0)
-  const sample = heightSampler(grid)
-  const pos = geom.attributes.position as THREE.BufferAttribute
-  const { texture, uv } = await satelliteTexture(bounds, origin)
-  const uvs = geom.attributes.uv as THREE.BufferAttribute
-  for (let i = 0; i < pos.count; i++) {
-    const x = pos.getX(i), y = pos.getY(i)
-    pos.setZ(i, sample(x, y))
-    const [u, v] = uv(x, y)
-    uvs.setXY(i, u, v)
-  }
-  pos.needsUpdate = true; uvs.needsUpdate = true
-  geom.computeVertexNormals()
-  const mat = new THREE.MeshLambertMaterial({ map: texture })
-  const mesh = new THREE.Mesh(geom, mat)
-  mesh.name = 'terrain'
-  return mesh
 }

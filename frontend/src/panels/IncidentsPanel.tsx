@@ -1,6 +1,7 @@
-import { useEffect } from 'react'
-import { AlertTriangle, Check, Truck, Wrench } from 'lucide-react'
+import { useEffect, useState } from 'react'
+import { AlertTriangle, Check, Truck, Wrench, X } from 'lucide-react'
 import { api } from '../lib/api'
+import { faultText } from '../lib/fault'
 import { useLive } from '../store/live'
 import { useUI } from '../store/ui'
 import { Chip, Panel } from '../components/ui'
@@ -44,10 +45,10 @@ export function IncidentRow({ i, notify }: { i: Incident; notify: (m: string, k?
         <span className="mono ml-auto text-[10px] text-fg-3">{fmt.time(i.created_at)}</span>
       </div>
       <div className="mt-1 text-fg-2">{i.title}</div>
-      {i.detail && <div className="mono mt-1 truncate text-[10px] text-fg-3">{JSON.stringify((i.detail as { params?: unknown }).params ?? i.detail)}</div>}
+      {i.detail && <div className="mono mt-1 truncate text-[10px] text-fg-3">{faultText((i.detail as { params?: unknown }).params ?? i.detail)}</div>}
       {i.state !== 'resolved' && i.state !== 'recovering' && (
         <div className="mt-2 flex gap-1.5">
-          {i.state === 'open' && <button className="btn" onClick={() => api.ackIncident(i.id).then(() => notify('Acknowledged', 'ok'))}><Check size={12} />ack</button>}
+          {i.state === 'open' && <button className="btn" onClick={() => api.ackIncident(i.id).then(() => notify('Acknowledged', 'ok')).catch((e) => notify(e.message, 'err'))}><Check size={12} />ack</button>}
           <button className="btn btn-primary" onClick={() => api.recoverIncident(i.id).then(() => notify(i.requires_tow ? 'Logistics AGV dispatched for tow recovery' : 'Remote subsystem reset issued', 'ok')).catch((e) => notify(e.message, 'err'))}>
             {i.requires_tow ? <><Truck size={12} />dispatch tow</> : <><Wrench size={12} />remote reset</>}
           </button>
@@ -58,60 +59,39 @@ export function IncidentRow({ i, notify }: { i: Incident; notify: (m: string, k?
   )
 }
 
-/** Interruptive modal triggered by new Chaos Engine incidents. */
-export function IncidentModal() {
+/** New-incident card. It never covers the emergency stop or takes the pointer away from the map, and it
+ *  stays until the order went through or the operator puts it aside. */
+export function IncidentCard() {
   const inc = useLive((s) => s.pendingModal)
   const dismiss = useLive((s) => s.dismissModal)
+  const waiting = useLive((s) => s.incidents.filter((i) => i.state === 'open').length)
   const notify = useUI((s) => s.notify)
-  const view = useUI((s) => s.view)
   const setView = useUI((s) => s.setView)
+  const view = useUI((s) => s.view)
+  const [busy, setBusy] = useState(false)
   if (!inc) return null
-  // While planning (drawing boundaries, tuning layouts) alerts must not steal the pointer:
-  // show a non-blocking card that jumps to the Alerts view instead of the interruptive modal.
-  if (view === 'plan') {
-    return (
-      <div className="anim-slide-up absolute right-4 top-14 z-50 w-[320px] rounded-lg border border-alert/60 bg-panel p-3 shadow-2xl">
-        <div className="flex items-center gap-2 text-[10px] uppercase tracking-[0.14em] text-alert"><AlertTriangle size={12} />Chaos engine · {inc.severity}</div>
-        <div className="mt-1 text-sm font-semibold">{inc.title}</div>
-        <div className="mono mt-0.5 text-[11px] text-fg-3">{inc.robot_id} · {inc.kind}{inc.requires_tow ? ' · tow required' : ''}</div>
-        <div className="mt-2 flex justify-end gap-1.5">
-          <button className="btn" onClick={dismiss}>Later</button>
-          <button className="btn btn-primary" onClick={() => { dismiss(); setView('alerts') }}>Open alerts</button>
-        </div>
-      </div>
-    )
-  }
+  const others = Math.max(0, waiting - 1)
   const act = async (recover: boolean) => {
+    setBusy(true)
     try {
-      if (recover) { await api.recoverIncident(inc.id); notify(inc.requires_tow ? 'Logistics AGV dispatched — towing to the Repair Station' : 'Remote reset issued', 'ok') }
+      if (recover) { await api.recoverIncident(inc.id); notify(inc.requires_tow ? 'Logistics AGV dispatched: towing to the repair station' : 'Remote reset issued', 'ok') }
       else await api.ackIncident(inc.id)
-    } catch (e) { notify((e as Error).message, 'err') }
-    dismiss()
+      dismiss(inc.id)                                        // a newer incident may have taken the card meanwhile
+    } catch (e) { notify((e as Error).message, 'err') } finally { setBusy(false) }
   }
   return (
-    <div className="absolute inset-0 z-50 flex items-center justify-center bg-bg/70 backdrop-blur-sm" role="dialog" aria-modal="true">
-      <div className="anim-slide-up w-[440px] rounded-xl border border-alert/50 bg-panel p-5 shadow-2xl">
-        <div className="flex items-center gap-3">
-          <span className="flex h-10 w-10 items-center justify-center rounded-full bg-alert/20 text-alert"><AlertTriangle size={20} /></span>
-          <div>
-            <div className="text-[10px] uppercase tracking-[0.14em] text-alert">Chaos engine · {inc.severity}</div>
-            <h3 className="text-base font-semibold">{inc.title}</h3>
-          </div>
-        </div>
-        <div className="mono mt-3 rounded-md bg-bg px-3 py-2 text-xs text-fg-2">
-          <div>unit <span className="text-fg">{inc.robot_id}</span> · fault <span className="text-fg">{inc.kind}</span></div>
-          {inc.detail && <div className="mt-1 truncate text-fg-3">{JSON.stringify((inc.detail as { params?: unknown }).params ?? {})}</div>}
-          {inc.detail && 'battery_pct' in inc.detail && <div className="text-fg-3">battery {Number(inc.detail.battery_pct).toFixed(1)}% at ENU {Number((inc.detail as { x?: number }).x ?? 0).toFixed(1)}, {Number((inc.detail as { y?: number }).y ?? 0).toFixed(1)}</div>}
-        </div>
-        <p className="mt-3 text-xs text-fg-2">
-          {inc.requires_tow
-            ? 'The unit is stranded in the field. Dispatch the Logistics AGV: it drives the travel roads to the unit, winches it, and delivers it to the Repair Station for repair and recharge.'
-            : 'The unit is degraded but mobile. A remote subsystem reset will clear the fault without a tow.'}
-        </p>
-        <div className="mt-4 flex justify-end gap-2">
-          <button className="btn" onClick={() => act(false)}>Acknowledge only</button>
-          <button className={inc.requires_tow ? 'btn btn-danger' : 'btn btn-primary'} onClick={() => act(true)}>{inc.requires_tow ? <><Truck size={12} />Dispatch tow AGV</> : <><Wrench size={12} />Remote reset</>}</button>
-        </div>
+    <div role="alertdialog" aria-label={`Incident: ${inc.title}`} className="anim-slide-up absolute right-4 top-14 z-40 w-[340px] rounded-lg border border-alert/60 bg-panel p-3 shadow-2xl">
+      <div className="flex items-center gap-2 text-[11px] text-alert"><AlertTriangle size={13} />New incident · {inc.severity.toLowerCase()}
+        <button className="btn-ghost ml-auto" title="Put aside (it stays in Alerts)" aria-label="Put aside" onClick={() => dismiss(inc.id)}><X size={13} /></button></div>
+      <div className="mt-1 text-sm font-semibold">{inc.title}</div>
+      <div className="mono mt-0.5 text-[11px] text-fg-3">{inc.robot_id} · {inc.kind}</div>
+      <p className="mt-2 text-xs text-fg-2">
+        {inc.requires_tow ? 'The unit is stranded. The logistics AGV can fetch it and bring it to the repair station.' : inc.kind === 'geofence' ? 'The unit stopped inside a keep-out zone. A remote reset lets it drive out again; it does not lift the zone.' : 'The unit is degraded but mobile. A remote reset clears the fault without a tow.'}
+      </p>
+      <div className="mt-3 flex flex-wrap items-center justify-end gap-1.5">
+        {others > 0 && view !== 'alerts' && <button className="btn-ghost mr-auto text-[11px] text-fg-2" onClick={() => { dismiss(); setView('alerts') }}>{others} more open</button>}
+        <button className="btn" disabled={busy} onClick={() => act(false)}><Check size={12} />Acknowledge</button>
+        <button className={inc.requires_tow ? 'btn btn-danger' : 'btn btn-primary'} disabled={busy} onClick={() => act(true)}>{inc.requires_tow ? <><Truck size={12} />Dispatch tow</> : <><Wrench size={12} />Remote reset</>}</button>
       </div>
     </div>
   )

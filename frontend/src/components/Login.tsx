@@ -5,7 +5,7 @@ import { api } from '../lib/api'
 import type { SessionUser } from '../lib/types'
 import { Logo } from './Shell'
 
-export function Login({ onLogin }: { onLogin: (user: SessionUser) => void }) {
+export function Login({ demo, onLogin }: { demo: boolean; onLogin: (user: SessionUser) => void }) {
   const [username, setUsername] = useState('')
   const [password, setPassword] = useState('')
   const [busy, setBusy] = useState(false)
@@ -27,7 +27,7 @@ export function Login({ onLogin }: { onLogin: (user: SessionUser) => void }) {
         </label>
         {error && <p className="text-xs text-alert" role="alert">{error}</p>}
         <button className="btn btn-solid w-full" disabled={busy || !username || !password}>{busy ? <Loader2 size={13} className="animate-spin" /> : <KeyRound size={13} />}Sign in</button>
-        <p className="text-[11px] text-fg-3">Demo sign-in: <span className="mono">Admin</span> / <span className="mono">@dm1n</span> (ARCADIA_ADMIN_USER / ARCADIA_ADMIN_PASSWORD in <span className="mono">.env</span>; add accounts in Alerts → Users).</p>
+        {demo && <p className="text-[11px] text-fg-3">Demo sign-in: <span className="mono">Admin</span> / <span className="mono">@dm1n</span>. Change its password in Alerts → Users and this hint disappears.</p>}
       </form>
     </div>
   )

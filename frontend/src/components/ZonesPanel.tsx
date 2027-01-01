@@ -25,7 +25,7 @@ export function ZonesPanel({ onDraw, className }: { onDraw: (purpose: DrawPurpos
       </button>
       {open && (
         <div className="border-t border-line p-2">
-          <p className="mb-2 text-[11px] text-fg-3">Robots never enter a keep-out; routes go round it. A slow zone caps the speed inside it.</p>
+          <p className="mb-2 text-[11px] text-fg-3">Ground robots never enter a keep-out; routes go round it. The drone may fly over it, but is never sent into it. A slow zone caps the speed inside it.</p>
           <div className="flex gap-1.5">
             <button className={clsx('btn flex-1 px-2 py-1', purpose === 'keepout' && 'btn-danger')} onClick={() => onDraw('keepout')}><Ban size={12} />Draw keep-out</button>
             <button className={clsx('btn flex-1 px-2 py-1', purpose === 'slow' && 'btn-primary')} onClick={() => onDraw('slow')}><Gauge size={12} />Draw slow zone</button>

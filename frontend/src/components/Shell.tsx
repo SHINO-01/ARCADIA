@@ -81,22 +81,36 @@ export function StatusBar({ fps }: { fps: number }) {
         <span className="h-4 w-px bg-line" />
         <button onClick={toggleEstop} aria-pressed={estop} title={estop ? 'Emergency stop engaged: click to release' : 'Emergency stop: halt every robot now'}
           className={clsx('flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-[11px] font-bold tracking-wide transition-colors', estop ? 'animate-pulse border-alert bg-alert text-white' : 'border-alert/70 bg-alert/15 text-alert hover:bg-alert/30')}>
-          <OctagonAlert size={12} />{estop ? 'STOPPED · release' : 'E-STOP'}</button>
+          <OctagonAlert size={12} />{estop ? <span>STOPPED<span className="hidden 2xl:inline"> · release</span></span> : 'E-STOP'}</button>
         <span className="h-4 w-px bg-line" />
         <span className="flex items-center gap-1.5" title="Dashboard link"><Dot color={connected ? 'var(--color-leaf)' : 'var(--color-alert)'} pulse={connected} />link</span>
         <span className="flex items-center gap-1.5" title={`Simulation bridge: ${bridge?.mode ?? '—'}`}><Radio size={12} style={{ color: bridgeTone }} /><span className="mono hidden w-[96px] truncate lg:inline">{bridge?.ros_connected ? 'ROS 2 · Webots' : bridge?.mode === 'headless' ? 'headless twin' : bridge?.mode ?? '—'}</span></span>
         <span className="mono hidden w-[58px] items-center gap-1.5 md:flex" title="telemetry frames/s"><Satellite size={12} className="shrink-0 text-sky" />{rate} Hz</span>
         <span className="mono hidden w-[40px] items-center gap-1.5 md:flex" title="robots active / cap"><Activity size={12} className="shrink-0 text-leaf" />{active}/2</span>
-        <span className={clsx('mono hidden w-[44px] items-center gap-1.5 lg:flex', view !== 'ops' && view !== 'plan' && 'invisible')} title="map fps"><Gauge size={12} className={clsx('shrink-0', fps >= 55 ? 'text-leaf' : fps >= 30 ? 'text-sun' : 'text-alert')} />{fps}</span>
-        <span className="mono hidden w-[76px] items-center gap-1.5 xl:flex" title="telemetry rows this session"><Database size={12} className="shrink-0 text-fg-3" />{bridge?.telemetry ?? 0}</span>
-        <span className="hidden w-[64px] text-right xl:inline"><WallClock /></span>
+        <span className={clsx('mono hidden w-[44px] items-center gap-1.5 2xl:flex', view !== 'ops' && view !== 'plan' && 'invisible')} title="map fps"><Gauge size={12} className={clsx('shrink-0', fps >= 55 ? 'text-leaf' : fps >= 30 ? 'text-sun' : 'text-alert')} />{fps}</span>
+        <span className="mono hidden w-[76px] items-center gap-1.5 2xl:flex" title="telemetry rows this session"><Database size={12} className="shrink-0 text-fg-3" />{bridge?.telemetry ?? 0}</span>
+        <span className="hidden w-[64px] text-right 2xl:inline"><WallClock /></span>
         {user && <>
           <span className="h-4 w-px bg-line" />
-          <span className="flex items-center gap-1.5" title={`Signed in as ${user.username} (${user.role})`}><UserRound size={12} className="shrink-0 text-fg-3" /><span className="hidden max-w-[90px] truncate lg:inline">{user.username}</span><span className="chip bg-line text-fg-2">{user.role}</span></span>
+          <span className="flex items-center gap-1.5" title={`Signed in as ${user.username} (${user.role})`}><UserRound size={12} className="shrink-0 text-fg-3" /><span className="hidden max-w-[90px] truncate xl:inline">{user.username}</span><span className="chip bg-line text-fg-2">{user.role}</span></span>
           <button className="btn-ghost" title="Sign out" onClick={() => api.logout().then(() => location.reload())}><LogOut size={12} /></button>
         </>}
       </div>
     </header>
+  )
+}
+
+/** Shown when the live link has been down for a few seconds: everything on screen is then old. */
+export function LinkBanner() {
+  const lostAt = useLive((s) => s.lostAt)
+  const [shownFor, setShownFor] = useState<number | null>(null)
+  useEffect(() => { if (!lostAt) return; const id = setTimeout(() => setShownFor(lostAt), 3000); return () => clearTimeout(id) }, [lostAt])
+  if (!lostAt || shownFor !== lostAt) return null
+  return (
+    <div role="alert" className="flex shrink-0 items-center gap-2 border-b border-alert/60 bg-alert/15 px-4 py-1.5 text-xs text-fg">
+      <OctagonAlert size={13} className="shrink-0 text-alert" />
+      <span><b>Live link lost</b> at {new Date(lostAt).toLocaleTimeString()}. Robot positions and states below are out of date. Reconnecting…</span>
+    </div>
   )
 }
 

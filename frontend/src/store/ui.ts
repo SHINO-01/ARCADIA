@@ -13,6 +13,7 @@ interface UIState {
   mode: Mode
   drawPurpose: DrawPurpose         // what the map's polygon tool is drawing
   farms: Farm[]
+  farmsLoaded: boolean        // the first answer is in: only then does "no farm" mean there is none
   farm: Farm | null
   selected: string[]                 // RTS-style unit selection (ctrl/shift-click for multi)
   selectedRobot: string | null       // primary selection (last clicked)
@@ -52,11 +53,11 @@ interface UIState {
 
 let toastId = 0
 export const useUI = create<UIState>((set) => ({
-  view: 'plan', mode: 'draw', drawPurpose: 'boundary', farms: [], farm: null, selected: [], selectedRobot: null, dispatchArm: null, route: [], routeLoop: true,
+  view: 'plan', mode: 'draw', drawPurpose: 'boundary', farms: [], farmsLoaded: false, farm: null, selected: [], selectedRobot: null, dispatchArm: null, route: [], routeLoop: true,
   hoverInfo: null, layer: 'state', overlays: { detections: true, imagery: false, soil: null }, onboarding: false, follow: null, mapSlot: null, toast: null,
   setView: (view) => set((s) => ({ view, mode: view === 'plan' ? (s.farm ? 'plan' : 'draw') : view === 'ops' ? 'ops' : s.mode })),
   setMode: (mode) => set({ mode }),
-  setFarms: (farms) => set({ farms }),
+  setFarms: (farms) => set({ farms, farmsLoaded: true }),
   setFarm: (farm) => set({ farm }),
   select: (selected, primary) => set({ selected, selectedRobot: primary === undefined ? (selected[selected.length - 1] ?? null) : primary }),
   toggleSelect: (id) => set((s) => {

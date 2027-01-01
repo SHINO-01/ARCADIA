@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react'
 import { Battery, Play, Power, Radio } from 'lucide-react'
 import { clsx } from 'clsx'
 import { api } from '../lib/api'
+import { faultText } from '../lib/fault'
 import { ROBOT_COLOR, ROBOT_LABEL, STATUS_COLOR, type Robot } from '../lib/types'
 import { liveRegistry, useLive } from '../store/live'
 import { useUI } from '../store/ui'
@@ -71,7 +72,7 @@ function RobotCard({ r, selected, onSelect, onResume, onPower }: {
         <Spark data={hist} color={color} w={90} h={18} max={Number((r.spec as { max_speed?: number } | undefined)?.max_speed ?? 6)} />
         {(r.latency_ms ?? 0) > 500 && <span className="flex items-center gap-1 text-sun"><Radio size={10} />{Math.round(r.latency_ms!)} ms</span>}
       </div>
-      {r.fault && <div className="mono mt-1.5 rounded bg-alert/10 px-2 py-1 text-[10px] text-alert">⚠ {String((r.fault as { fault?: string }).fault)} {JSON.stringify((r.fault as { params?: unknown }).params ?? {})}</div>}
+      {r.fault && <div className="mono mt-1.5 rounded bg-alert/10 px-2 py-1 text-[10px] text-alert">⚠ {String((r.fault as { fault?: string }).fault).replaceAll('_', ' ')} · {faultText((r.fault as { params?: unknown }).params)}</div>}
       {selected && (
         <div className="mt-2 flex items-center gap-1.5 border-t border-line pt-2 text-[10px] text-fg-3">
           <span>orders in the command bar below the map</span>
