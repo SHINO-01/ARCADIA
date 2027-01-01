@@ -37,10 +37,29 @@ Most are filmed in the simulation sandbox, fast-forwarded until a crop stands in
 
 **Seeing what the robots see**
 
-| | |
-|---|---|
-| ![Cameras](docs/media/08-twin-cameras.webp) **Four cameras.** Map, top, a chase camera behind any unit, and the robot's own point of view. [Video](docs/media/08-twin-cameras.mp4) | ![LiDAR](docs/media/09-lidar.webp) **LiDAR.** A laser scanner that measures the distance to everything around the robot. You see the rover's scan, a bird's-eye panel, and every bed section, tree, building and robot detected as its own object. When a real robot sends its own scans, they are drawn here in place of the simulated ones. [Video](docs/media/09-lidar.mp4) |
-| ![Sensor view](docs/media/09b-sensor-view.webp) **Sensor view.** The farm as the robots' instruments measure it, with the world itself switched off: no ground, no crops, no buildings, only readings. Press **V** on a live farm, and again to come back. [Video](docs/media/09b-sensor-view.mp4) | **Reading it.** *LiDAR*: points coloured by height, building up a map as the robot drives. *Radar*: diamonds ahead, red when closing and blue when moving away. *Proximity*: arcs round the body, green to red. *Motion*: heading, track and range rings. *Crop*: the plant-health (NDVI) readings where the drone took them. Each can be switched off, and the panel says whether a number comes from the robot or is simulated. |
+<table>
+<tr>
+<td width="50%">
+
+![Cameras](docs/media/08-twin-cameras.webp) **Four cameras.** Map, top, a chase camera behind any unit, and the robot's own point of view. [Video](docs/media/08-twin-cameras.mp4)
+
+</td>
+<td width="50%">
+
+![LiDAR](docs/media/09-lidar.webp) **LiDAR.** A laser scanner that measures the distance to everything around the robot. You see the rover's scan, a bird's-eye panel, and every bed section, tree, building and robot detected as its own object. When a real robot sends its own scans, they are drawn here in place of the simulated ones. [Video](docs/media/09-lidar.mp4)
+
+</td>
+</tr>
+<tr>
+<td colspan="2">
+
+<img src="docs/media/09b-sensor-view.webp" alt="Sensor view" width="100%">
+
+**Sensor view.** The farm as the robots' instruments measure it, with the world itself switched off: no ground, no crops, no buildings, only readings. Press **V** on a live farm, and again to come back. [Video](docs/media/09b-sensor-view.mp4)
+
+</td>
+</tr>
+</table>
 
 ![Operations: the fleet list beside the 3D farm](docs/media/hero-operations.jpg)
 

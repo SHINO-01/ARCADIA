@@ -438,7 +438,7 @@ try {
     await sleep(1500); await key('v', 5500)
     await cam('p', 3000); await cam('o', 3500)
     await track(helios, 100); await cam('f', 3000)
-  }, { max: 18 })
+  }, { max: 18, width: 1000, budget: 6e6 })   // full width in the README
   if (want('09b-sensor-view')) await key('v', 500)
 
   // ---------------------------------------------------------------- 10 world model + sandbox scenario
