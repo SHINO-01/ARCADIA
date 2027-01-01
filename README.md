@@ -161,3 +161,9 @@ Satellite imagery © Esri, Maxar, Earthstar Geographics. Weather from ERA5 via O
 SoilGrids. Place search by OpenStreetMap Nominatim. Simulation ideas borrowed from
 [sim-env-builder](https://github.com/YangLiu68/sim-env-builder) (MIT): poses over a WebSocket into a
 browser viewer, robot POV cameras, a scene quality score.
+
+## Licence
+
+ARCADIA is released under the [MIT licence](LICENSE). The satellite imagery, weather, soil and map data
+belong to the providers credited above and keep their own terms, including where they appear in the
+pictures and clips. The bundled [nlohmann/json](https://github.com/nlohmann/json) header is also MIT.
