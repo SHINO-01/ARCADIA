@@ -39,6 +39,7 @@ Most are filmed in the simulation sandbox, fast-forwarded until a crop stands in
 | | |
 |---|---|
 | ![Cameras](docs/media/08-twin-cameras.webp) **Four cameras.** Map, top, a chase camera behind any unit, and the robot's own point of view. [Video](docs/media/08-twin-cameras.mp4) | ![LiDAR](docs/media/09-lidar.webp) **LiDAR.** The rover's scan around it, a bird's-eye panel, and every bed section, tree, building and robot detected as its own object. A real `PointCloud2` from a robot draws here in place of the simulated one. [Video](docs/media/09-lidar.mp4) |
+| ![Sensor view](docs/media/09b-sensor-view.webp) **Sensor view.** The farm as the robots' instruments measure it, with the world itself switched off: no ground, no crops, no buildings, only readings. Press **V** in any 3D view. [Video](docs/media/09b-sensor-view.mp4) | **Reading it.** *LiDAR*: points coloured by height, building up a map as the robot drives. *Radar*: diamonds ahead, red when closing and blue when moving away. *Proximity*: arcs round the body, green to red. *Motion*: heading, track and range rings. *Crop*: the plant-health (NDVI) readings where the drone took them. Each can be switched off, and the panel says whether a number comes from the robot or is simulated. |
 
 ![Operations: the fleet list beside the 3D farm](docs/media/hero-operations.jpg)
 
@@ -103,7 +104,7 @@ and the dashboard switches to it automatically.
    next to *ARCADIA dashboard*). Sign in with **Admin** / **@dm1n**.
 4. You land on the **Farm** view with North Field already live. Press **3** (Operations) for the 3D
    farm: drag or use the arrow keys to pan, the wheel to zoom, click a robot, right-click the ground
-   to send it there. **4** is the 3D twin with the camera and LiDAR controls, **2** the world model.
+   to send it there. **4** is the 3D twin with the camera and LiDAR controls, **V** shows only what the sensors measure, **2** the world model.
 5. The codespace stops after 30 minutes idle; reopen it from https://github.com/codespaces and the
    farm resumes where it was. To show it to someone else, make the port public (**Ports** panel →
    right-click the row → *Port visibility* → *Public*, or `gh codespace ports visibility 8080:public`)
@@ -130,7 +131,7 @@ physics simulator. The full operator's guide is in [SETUP.md](SETUP.md).
 | **Adaptive layout** | Controlled-traffic farming: beds, tramlines, headland, alleys, service lanes around obstacles, yard pads. Orientation optimised per zone; a connectivity repair guarantees every bed is reachable. |
 | **World model** | Daily weather generator, FAO-56 soil-water balance per bed section, crop growth, nitrogen, weeds, disease, heat/frost/drought damage, statistical anomaly detection, Monte Carlo yield forecasts. Real-time twin plus a fast-forward sandbox. |
 | **Fleet** | Helios (scout drone), Gaia (seeder), Aegis (crop care), Ceres (harvester), Atlas (logistics and towing). Robots only ever drive on the lanes; harvest is the one pass down a bed. Two robots active at a time on a laptop. |
-| **Dashboard** | React. The satellite map for drawing the field, then the 3D farm for everything else: RTS-style unit control, keep-out and slow zones drawn on the ground, crops, trees, buildings, yard and robots generated in code, overview / top / follow / robot POV cameras with a simulated LiDAR, world model, alerts, analytics. |
+| **Dashboard** | React. The satellite map for drawing the field, then the 3D farm for everything else: RTS-style unit control, keep-out and slow zones drawn on the ground, crops, trees, buildings, yard and robots generated in code, overview / top / follow / robot POV cameras with a simulated LiDAR, a sensor view that shows only what the robots measure, world model, alerts, analytics. |
 | **Field data** | Boundaries in from GeoJSON, KML/KMZ or zipped Shapefiles; the farm out as GeoJSON and the as-applied record as CSV. |
 | **Safety and identity** | Fleet emergency stop, keep-out zones that routing and the robots themselves respect, slow zones, an audit log of every action with who did it, and a sign-in with viewer / operator / admin roles (on by default; demo account Admin / @dm1n). |
 | **Simulators** | Webots + ROS 2 (physics, native) or the built-in headless twin (anywhere, including Codespaces). Same commands, telemetry and events for both. |
@@ -150,6 +151,9 @@ wheel, read [docs/ENGINEERING.md](docs/ENGINEERING.md); its animated system diag
   the vendor guide.
 * Perception is mocked: the drone "sees" a bed when it flies over it, and the measurements are the
   model's truth plus sensor noise. There is no image recognition.
+* In the sensor view, radar, proximity, the drone's altimeter and the roll and pitch are simulated in the
+  browser: no robot sends them yet. The LiDAR is simulated too until a robot sends its own scans.
+  Position, speed, battery, motor and crop readings come from the robots (here, simulated robots).
 * The 3D farm is drawn from code: plants, trees, buildings, robots, ground and sky are generated in the
   browser, with no model or texture files. The buildings outside the field stand where the satellite
   image shows them, but their looks are invented.

@@ -39,6 +39,11 @@ export class CameraRig {
   private lookSmooth = new THREE.Vector3()       // low-passed look-at for the chase and POV cameras (no shake from 10 Hz pose samples)
   private povSmooth = new THREE.Vector3()
   private settled = false
+  loose = false                                  // the sensor view has no map edge to hide: a robot at the edge may be centred
+  private carried: { ox: number; oy: number; tx: number; ty: number } | null = null   // the robot the map stays with: wanted offset from it, and the target as last set here
+  private press: { x: number; y: number } | null = null                              // where a button went down on the map itself
+  private pressed = (e: PointerEvent) => { this.press = { x: e.clientX, y: e.clientY } }
+  private dragged = (e: PointerEvent) => { if (!e.buttons) this.press = null; else if (this.press && Math.hypot(e.clientX - this.press.x, e.clientY - this.press.y) > 5) this.carried = null }   // as far as a click may wander
 
   constructor(dom: HTMLElement, aspect: number) {
     this.camera = new THREE.PerspectiveCamera(FOV_MAP, aspect, 0.3, 4000)
@@ -53,6 +58,7 @@ export class CameraRig {
     this.controls.zoomToCursor = true
     this.controls.zoomSpeed = 1.4
     this.controls.panSpeed = 1.2
+    dom.addEventListener('pointerdown', this.pressed); dom.addEventListener('pointermove', this.dragged)
   }
 
   private start = new THREE.Vector3()
@@ -114,10 +120,14 @@ export class CameraRig {
     this.clampToFarm()
   }
 
+  /** Let the map move along with the tracked robot until the user pans away (the sensor view: there is nothing to see elsewhere). */
+  carry(on: boolean) { this.carried = on ? { ox: 0, oy: 0, tx: this.controls.target.x, ty: this.controls.target.y } : null }
+
   /** Pan the map by a fraction of the current view width (keys, edge scroll). */
   pan(dx: number, dy: number) {
     const d = this.camera.position.distanceTo(this.controls.target)
     const step = d * 0.9
+    this.carried = null
     _off.set(dx * step, dy * step, 0)
     this.controls.target.add(_off); this.camera.position.add(_off)
   }
@@ -127,7 +137,8 @@ export class CameraRig {
     let d = this.camera.position.distanceTo(t)
     if (d > this.controls.maxDistance) { this.camera.position.sub(t).multiplyScalar(this.controls.maxDistance / d).add(t); d = this.controls.maxDistance }   // the window became wider
     const between = (v: number, lo: number, hi: number) => (lo > hi ? (lo + hi) / 2 : THREE.MathUtils.clamp(v, lo, hi))
-    const x = between(t.x, b.minX + m.side + half * d, b.maxX - m.side - half * d), y = between(t.y, b.minY + m.near + near * d, b.maxY - m.far - far * d)
+    const x = this.loose ? between(t.x, b.minX, b.maxX) : between(t.x, b.minX + m.side + half * d, b.maxX - m.side - half * d)
+    const y = this.loose ? between(t.y, b.minY, b.maxY) : between(t.y, b.minY + m.near + near * d, b.maxY - m.far - far * d)
     if (x !== t.x || y !== t.y) { _off.set(x - t.x, y - t.y, 0); t.add(_off); this.camera.position.add(_off) }
     if (t.z !== 0) { this.camera.position.z -= t.z; t.z = 0 }
   }
@@ -143,9 +154,16 @@ export class CameraRig {
   update(dt: number, pose: Pose | null, cam: { offset: THREE.Vector3; pitch: number } | null) {
     if (this.mode === 'overview' || this.mode === 'top' || !pose) {     // Follow and POV with nothing to follow stay a map
       if (this.lens !== 'map') this.place(TILT, OPENING)
-      if (this.edge.x || this.edge.y) this.pan(this.edge.x * dt * 1.2, -this.edge.y * dt * 1.2)
+      const c = pose ? this.carried : null, t = this.controls.target
+      if ((this.edge.x || this.edge.y) && !this.carried) this.pan(this.edge.x * dt * 1.2, -this.edge.y * dt * 1.2)
+      if (c && pose) {
+        c.ox += t.x - c.tx; c.oy += t.y - c.ty                              // the wheel zooms towards the pointer and moves the target itself
+        _off.set(pose.x + c.ox - t.x, pose.y + c.oy - t.y, 0); t.add(_off); this.camera.position.add(_off)
+      }
       this.controls.update()
+      if (c && pose) { c.ox = t.x - pose.x; c.oy = t.y - pose.y }
       this.clampToFarm()
+      if (c) { c.tx = t.x; c.ty = t.y }                                     // what the map edge took away is not part of the offset
       return
     }
     if (this.lens !== this.mode) {
@@ -178,5 +196,5 @@ export class CameraRig {
     }
   }
 
-  dispose() { this.controls.dispose() }
+  dispose() { const d = this.controls.domElement as HTMLElement | null; d?.removeEventListener('pointerdown', this.pressed); d?.removeEventListener('pointermove', this.dragged); this.controls.dispose() }
 }

@@ -71,7 +71,7 @@ const cam = async (mode, ms = 1500) => {
   for (let i = 0; i < 3; i++) {
     await page.evaluate((l) => { const b = [...document.querySelectorAll('button')].find((e) => e.textContent?.trim() === l); b?.click() }, label)
     await sleep(400)
-    const ok = await page.evaluate((l) => [...document.querySelectorAll('div')].some((d) => (d.textContent ?? '').trim().startsWith(`3D twin · ${l}`)), label)
+    const ok = await page.evaluate((l) => [...document.querySelectorAll('div')].some((d) => ['3D twin', 'Sensor view'].some((v) => (d.textContent ?? '').trim().startsWith(`${v} · ${l}`))), label)
     if (ok) break
     await page.evaluate((k) => window.dispatchEvent(new KeyboardEvent('keydown', { key: k, bubbles: true })), mode); await sleep(400)
   }
@@ -422,6 +422,22 @@ try {
     await go(home.x, home.y); await sleep(12000)
   }
   if (want('09-lidar')) await record('09-lidar', async () => { await sleep(8000); await cam('p', 6000) }, { max: 15 })
+
+  // ---------------------------------------------------------------- 09b sensor view: the world goes dark, only readings stay
+  if (want('09b-sensor-view')) {
+    await patrol(helios, home.x - 50, home.y, 60)
+    onPatrol.delete(gaia)
+    const edge = Math.max(...world.tracks.filter((t) => t.kind === 'headland').flatMap((t) => t.coords.map((c) => c[0])))
+    await api('POST', `/fleet/${gaia}/route`, { waypoints: [{ x: edge, y: home.y - 50 }, { x: home.x, y: home.y }], loop: true, kind: 'patrol', note: 'media' })
+    await sleep(15000)
+    await stage('4'); await track(gaia, 400); await cam('f', 2500)
+  }
+  if (want('09b-sensor-view')) await record('09b-sensor-view', async () => {
+    await sleep(1500); await key('v', 5500)
+    await cam('p', 3000); await cam('o', 3500)
+    await track(helios, 100); await cam('f', 3000)
+  }, { max: 18 })
+  if (want('09b-sensor-view')) await key('v', 500)
 
   // ---------------------------------------------------------------- 10 world model + sandbox scenario
   if (want('10-world-model')) await view('2', 3500)

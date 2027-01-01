@@ -49,6 +49,7 @@ def yaw_to_quat(yaw: float) -> Quaternion:
     return Quaternion(x=0.0, y=0.0, z=math.sin(yaw / 2), w=math.cos(yaw / 2))
 
 
+LIDAR_MOUNT = {"seeder_ugv": (0.5, 0.32), "logistics_agv": (0.75, 0.31)}  # m ahead of the centre, m above the ground (protos)
 LOOKAHEAD_M = 1.5  # pure-pursuit look-ahead along the current track leg
 PAD_REACH_M = 4.5  # parked once this close to a yard pad's centre (pads are 6 x 6 m with buildings)
 YARD_CLEAR_M = 7.0  # within this of any pad centre the yard structures never stop a unit
@@ -139,7 +140,8 @@ class ArcadiaRobot(Node):
 
     def _publish_points(self, header) -> None:
         """The rover's LiDAR cloud (Webots lidar device) as sensor_msgs/PointCloud2 at 2 Hz, the same topic a
-        real robot publishes; telemetry_throttle thins it for the dashboard."""
+        real robot publishes, in the robot frame with z from the ground; telemetry_throttle thins it for the
+        dashboard."""
         if self.lidar is None or self.b.sim_time - self._last_points < 0.5:
             return
         self._last_points = self.b.sim_time
@@ -150,7 +152,8 @@ class ArcadiaRobot(Node):
         if not cloud:
             return
         stride = max(1, len(cloud) // 1024)
-        pts = [(p.x, p.y, p.z) for p in cloud[::stride] if math.isfinite(p.x) and math.isfinite(p.y) and math.isfinite(p.z)]
+        mx, mz = LIDAR_MOUNT.get(self.robot_type, LIDAR_MOUNT["seeder_ugv"])   # the device reports from its own position
+        pts = [(p.x + mx, p.y, p.z + mz) for p in cloud[::stride] if math.isfinite(p.x) and math.isfinite(p.y) and math.isfinite(p.z)]
         if not pts:
             return
         h = type(header)(); h.stamp = header.stamp; h.frame_id = f"{self.robot_id}/base_link"

@@ -63,6 +63,9 @@ def test_rover_publishes_its_lidar_cloud(rover):
     out = record(rover, "pub_points")
     rover._publish_points(Odometry().header)
     assert len(out) == 1 and out[0].header.frame_id == "ugv-1/base_link" and out[0].width == 1
+    from sensor_msgs_py import point_cloud2
+    x, y, z = next(iter(point_cloud2.read_points(out[0], field_names=("x", "y", "z"))))
+    assert (round(float(x), 3), round(float(y), 3), round(float(z), 3)) == (1.5, 0.5, 0.42)      # robot frame: the sensor sits 0.5 m ahead, 0.32 m up
 
 
 def test_an_emergency_stop_is_not_reported_as_an_operators_cancel(rover):
