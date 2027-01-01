@@ -2,6 +2,7 @@
 
 The backend also pushes world_load whenever rosbridge connects, so this is the belt-and-braces
 path for starting the sim after a farm was already activated (or when running without rosbridge).
+With sign-in on, the API refuses it; the supervisor then asks for the farm over rosbridge (world_request).
 """
 from __future__ import annotations
 
@@ -23,7 +24,7 @@ class WorldFetcher(Node):
         self.declare_parameter("retry_s", 5.0)
         self.pub = self.create_publisher(Command, "/arcadia/command", 10)
         self.create_service(Trigger, "/arcadia/reload_world", self.on_reload)
-        self.loaded = False
+        self.loaded = self.refused = False
         self.create_timer(float(self.get_parameter("retry_s").value), self.tick)
         self.create_timer(2.0, self.tick)  # first attempt quickly
 
@@ -48,6 +49,9 @@ class WorldFetcher(Node):
             with urllib.request.urlopen(url, timeout=5) as r:
                 world = json.loads(r.read())
         except urllib.error.HTTPError as e:
+            if e.code in (401, 403) and not self.refused:
+                self.refused = True
+                self.get_logger().info("the backend wants a sign-in: the farm comes over rosbridge instead")
             return False, f"no active world yet ({e.code})"
         except Exception as e:  # noqa: BLE001
             return False, f"backend unreachable at {url}: {e}"

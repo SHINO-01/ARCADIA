@@ -361,7 +361,7 @@ class StandardBridge(Node):
             self.status = "charging" if payload.get("recharge") and self.charging and self.resting() == "idle" else self.resting()
             self.emit("fault_cleared", recharged=bool(payload.get("recharge")))
             self.sync_stop()
-        elif msg.kind == "set_active":
+        elif msg.kind == "set_active" and not payload.get("repeat"):    # repeats are for simulated robots; here the heartbeat does it
             self.set_active(bool(payload.get("active", True)))
         elif msg.kind == "chaos":
             self.get_logger().warning("chaos injection ignored on a real robot")

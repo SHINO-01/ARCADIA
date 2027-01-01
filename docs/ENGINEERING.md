@@ -388,13 +388,13 @@ why every robot runs as a supervisor-enabled controller.
 
 | Command | Effect |
 |---|---|
-| `world_load` (broadcast) | Store the docks, yard pads and the `TrackGraph`; learn the home dock; take the power flag only if idle and healthy (a re-broadcast never wipes a running mission). |
+| `world_load` (broadcast) | Store the docks, yard pads and the `TrackGraph`; learn the home dock; take the power flag only if idle and healthy, and only until the backend has sent `set_active` (a re-broadcast never wipes a running mission). |
 | `mission`, `tow` | Ground robots first **join the tracks** (`join_tracks`): if the robot is not at the mission's first waypoint, an on-track route from where it really is gets prepended. Then `Behaviour.start_mission`. |
 | `cancel` | Drop the mission. |
 | `return_home` | Plan an on-track route to the nearest dock and go charge. |
 | `chaos` | Inject a fault: `motor_jam` locks a wheel, `battery_drop` collapses the pack, `network_latency` delays odometry, `sensor_glitch` biases localisation, `stuck_terrain` immobilises. |
 | `clear_fault` | Repair (optionally with a recharge). |
-| `set_active` | Power on/off; announces `robot_power`. |
+| `set_active` | Power on/off; announces `robot_power` when that changes something. With `repeat` (sent by itself after a start or reconnect) a robot with a mission or a fault keeps its state and announces that instead. |
 | `set_irradiance` (broadcast) | Sun strength for the solar skins on the battery model. |
 
 **The behaviour state machine** (`behaviour.py`, pure Python, unit-testable, mirrored by the headless
@@ -437,7 +437,8 @@ Below **22 %** a robot abandons its mission and returns to the nearest dock **on
 fault.
 
 **Reporting.** About half a second after start the controller announces `robot_online` (with type,
-power flag, battery and position). Parked, powered-down units keep reporting position at 2 Hz so the
+power flag, battery and position). The backend answers with `set_active`: whether a robot is on follows
+the farm plan and what the operator has set since, not the controller's own start value. Parked, powered-down units keep reporting position at 2 Hz so the
 dispatcher always plans from where they really are.
 
 ### 6.5 Telemetry throttle
@@ -457,15 +458,18 @@ Each controller publishes `diagnostic_msgs` for its drive, battery, localisation
 
 ### 6.7 How the farm gets into Webots
 
-Three paths deliver the world config, all producing the same `world_load` command:
+Four paths deliver the world config, all producing the same `world_load` command:
 
 1. **World fetcher** (`world_fetcher.py`): starts 12 s into the launch and polls
    `GET {api_url}/world/active` every 5 s until a farm is active, then publishes `world_load` once.
-   This covers starting Webots after the web stack.
+   It has no login, so with sign-in on (the default) the API refuses it and the next path does the work.
 2. **Bridge manager**: when the backend connects to rosbridge, and whenever a farm is activated or
    re-planned, it publishes `world_load` itself. This covers starting the web stack after Webots,
    and live re-planning.
-3. **Supervisor replay**: on any `robot_online`, the supervisor republishes the current world for
+3. **Supervisor request**: rosbridge often starts before the supervisor, which then misses the farm the
+   bridge manager sent. It publishes `world_request` every 3 s until a `world_load` has arrived, and the
+   backend answers over rosbridge, which needs no login. This covers starting Webots after the web stack.
+4. **Supervisor replay**: on any `robot_online`, the supervisor republishes the current world for
    controllers that restarted.
 
 Because the supervisor ignores a `world_load` with the same farm id and revision, the repeats are
@@ -545,7 +549,7 @@ Command kinds: `mission`, `tow`, `cancel`, `return_home`, `chaos`, `clear_fault`
 Event kinds include `robot_online`, `mission_started`, `mission_complete`, `mission_failed`,
 `section_seen`, `seeded`, `fertilised`, `weeded`, `sprayed`, `harvested`, `fault_detected`,
 `fault_cleared`, `tow_attached`, `tow_complete`, `charging_started`, `charged`, `robot_power`,
-`world_loaded`.
+`world_loaded`, `world_request`.
 
 Payloads are JSON strings inside the ROS message so the contract can grow without rebuilding the
 message package (rosbridge caches message classes, so a change to `arcadia_msgs` needs a full

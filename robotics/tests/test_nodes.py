@@ -447,3 +447,35 @@ def test_a_simulated_robot_taken_for_a_real_one_announces_itself_again(rover):
     assert rover._announced
     rover.on_command(command("heartbeat", real={"ugv-1": "x"}))
     assert not rover._announced
+
+
+def test_the_backend_decides_whether_a_simulated_robot_is_on(rover):
+    """Four robots counted as switched on although the plan had two: each came up as "on" and nobody corrected it."""
+    out, world = [], {"robots": [{"id": "ugv-1", "active": True}], "infrastructure": []}
+    rover.emit = out.append
+    power = lambda on: rover.on_command(command("set_active", "ugv-1", active=on))     # noqa: E731
+    power(False)
+    assert not rover.active and rover.b.status == "offline" and [e["payload"] for e in out] == [{"active": False}]
+    rover.on_command(command("world_load", world=world))        # the supervisor repeats the plan when any robot starts
+    assert not rover.active, "the plan undid what the operator had set"
+    power(True)
+    rover.b.mission, rover.b.status = {"mission_id": "m1", "kind": "weed"}, "active"
+    power(True)
+    assert rover.b.mission and rover.b.status == "active" and len(out) == 2
+    rover.on_command(command("set_active", "ugv-1", active=False, repeat=True))     # after a dropout: the twin had reset the state
+    assert rover.active and rover.b.mission and out[-1]["payload"] == {"active": True}, "a reconnect ended a running mission"
+    rover.b.cancel()
+    power(False)
+    rover.estop = True
+    power(True)
+    assert rover.b.status == "estop"
+
+
+def test_a_repeated_power_state_is_not_for_a_real_robot(adapter):
+    adapter.on_command(command("set_active", adapter.robot_id, active=False, repeat=True))
+    assert adapter.active
+
+
+def test_the_plan_counts_until_the_backend_has_spoken(rover):
+    rover.on_command(command("world_load", world={"robots": [{"id": "ugv-1", "active": False}], "infrastructure": []}))
+    assert not rover.active and rover.b.status == "offline"

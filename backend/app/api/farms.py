@@ -117,6 +117,7 @@ async def delete_farm(farm_id: str, s: AsyncSession = Depends(get_session)):
         await fleet.set_fleet([])
         from app.services.world_engine import world as world_engine
         await world_engine.load(None)
+        bridge.world = bridge.farm_id = None        # Webots asks for the farm when it starts
     await s.execute(delete(Robot).where(Robot.farm_id == farm_id))
     await s.delete(farm)
     await s.commit()

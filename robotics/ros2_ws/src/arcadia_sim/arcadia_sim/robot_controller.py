@@ -70,6 +70,7 @@ class ArcadiaRobot(Node):
         self.dt = self.wb.getBasicTimeStep() / 1000.0
         self.is_uav = self.robot_type == "scout_uav"
         self.active = not name.startswith("agv")  # the AGV boots powered-down (hardware cap)
+        self._told = False      # the backend has said whether this unit is on: that counts more than the farm plan
         self.home_xy: tuple[float, float] | None = None
         self.graph = self.tracks = TrackGraph(None)  # the farm's track network (ground units drive on tracks only)
         self._leg_key: tuple | None = None
@@ -178,8 +179,8 @@ class ArcadiaRobot(Node):
                     if home:
                         self.home_xy = (home["x"], home["y"])
                     # A world (re)broadcast must never wipe live state: only an idle/offline, healthy
-                    # unit takes the power flag from the world config.
-                    if self.b.fault is None and self.b.mission is None and self.b.status in ("idle", "offline"):
+                    # unit takes the power flag from the world config, and only until the backend has spoken.
+                    if not self._told and self.b.fault is None and self.b.mission is None and self.b.status in ("idle", "offline"):
                         self.active = bool(me.get("active", True))
                         self.b.status = "idle" if self.active else "offline"
             except json.JSONDecodeError:
@@ -258,12 +259,18 @@ class ArcadiaRobot(Node):
             self.jammed_wheel = None
             self.glitch_bias = (0.0, 0.0)
         elif msg.kind == "set_active":
-            self.active = bool(p.get("active", True))
+            on, self._told = bool(p.get("active", True)), True
+            if on == self.active:
+                return
+            if p.get("repeat") and (self.b.mission or self.b.fault):    # nobody's order: carry on, and say so
+                self.emit({"kind": "robot_power", "robot_id": self.robot_id, "payload": {"active": self.active}})
+                return
+            self.active = on
             if not self.active:
                 self.b.cancel("powered down")
                 for e in self.b.drain_events():     # the control loop does not run while powered down
                     self.emit(e)
-            self.b.status = "idle" if self.active else "offline"
+            self.b.status = "offline" if not self.active else "estop" if self.estop else "idle"
             self.emit({"kind": "robot_power", "robot_id": self.robot_id, "payload": {"active": self.active}})
         elif msg.kind == "set_irradiance":
             self.irradiance = float(p.get("irradiance", 1.0))
