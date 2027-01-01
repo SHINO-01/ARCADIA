@@ -44,7 +44,10 @@ class ArcadiaSupervisor : public rclcpp::Node {
   void run() {
     while (sup_.step(int(dt_ * 1000)) != -1 && rclcpp::ok()) {
       rclcpp::spin_some(get_node_base_interface());
-      if (!world_.loaded) continue;
+      if (!world_.loaded) {
+        askForWorld();
+        continue;
+      }
       sim_t_ += dt_;
       for (auto &[id, r] : world_.robots) {
         if (!r.node) continue;
@@ -66,12 +69,23 @@ class ArcadiaSupervisor : public rclcpp::Node {
   arcadia::World world_;
   arcadia::MockVision vision_;
   double dt_ = 0.032, sim_t_ = 0;
+  bool world_heard_ = false;
+  std::chrono::steady_clock::time_point asked_ = std::chrono::steady_clock::now();
   bool wet_tracks_ = false;  // puddles only bog vehicles down after real rain (from the weather model)
   std::mt19937 rng_{11};
   rclcpp::Publisher<Event>::SharedPtr pub_event_;
   rclcpp::Publisher<Command>::SharedPtr pub_cmd_;
   rclcpp::Subscription<Command>::SharedPtr sub_cmd_;
   rclcpp::Subscription<Event>::SharedPtr sub_evt_;
+
+  // The backend sends the farm once when rosbridge comes up, which is often before this node listens. Ask until
+  // one has arrived; not again after that, so a config that can not be loaded is not sent over and over.
+  void askForWorld() {
+    const auto t = std::chrono::steady_clock::now();
+    if (world_heard_ || t - asked_ < std::chrono::seconds(3)) return;
+    asked_ = t;
+    emit("world_request", "", "", "INFO", json::object());
+  }
 
   double sensorRadius(const arcadia::RobotRef &r) {
     try { for (const auto &rc : world_.config["robots"]) if (rc["id"] == r.id) return rc["spec"].value("sensor_radius_m", 9.0); }
@@ -88,6 +102,7 @@ class ArcadiaSupervisor : public rclcpp::Node {
 
   void onCommand(const Command &c) {
     if (c.kind == "world_load") {
+      world_heard_ = true;
       try {
         json p = json::parse(c.payload_json);
         const json &cfg = p.contains("world") ? p["world"] : p;
@@ -174,7 +189,7 @@ class ArcadiaSupervisor : public rclcpp::Node {
         try {
           json p = json::parse(c.payload_json);
           it->second.active = p.value("active", true);
-          if (!it->second.active) parkAtHome(it->second);
+          if (!it->second.active && !p.value("repeat", false)) parkAtHome(it->second);
         } catch (...) {}
       }
     }

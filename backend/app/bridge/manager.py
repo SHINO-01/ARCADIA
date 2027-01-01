@@ -143,7 +143,9 @@ class BridgeManager:
             if self.mode == "headless":
                 log.info("rosbridge became reachable - hot-swapping from headless twin to ROS 2")
                 await self.twin.stop()
-                await self._mark_real(await fleet.get_fleet(), afresh=True)      # the twin played their part
+                live = await fleet.get_fleet()
+                await self._mark_real(live, afresh=True)      # the twin played their part
+                await self._end_twin_tows(live)
             self.mode = "ros"
         await self.ros.advertise(TOPIC_CMD, MSG_CMD)
         await self.ros.subscribe(TOPIC_TELEMETRY, MSG_TELEMETRY, self._ros_telemetry, queue_length=10)
@@ -154,6 +156,18 @@ class BridgeManager:
             await asyncio.sleep(0.5)
             await self._send_world_load()
         await self._publish_status()
+
+    async def _end_twin_tows(self, live: dict[str, dict]) -> None:
+        """An AGV woken for a tow in the twin has nothing to do in Webots."""
+        from app.models import Robot
+
+        for rid, st in live.items():
+            if st.get("active") and st.get("type") == "logistics_agv" and not fleet.is_real(st):
+                async with session_scope() as s:
+                    if not await events.woken_for_a_tow(s, rid):
+                        continue
+                    await s.execute(update(Robot).where(Robot.id == rid).values(active=False, status="offline"))
+                await fleet.update_robot(rid, active=False, status="offline")
 
     async def _real_in_use(self) -> list[str]:
         """Real robots that are switched on. Without a farm the fleet cache is empty: then the register alone knows them."""
@@ -324,6 +338,15 @@ class BridgeManager:
         cmd = Command(kind="world_load", payload={"farm_id": self.farm_id, "world": self.world})
         await self.ros.publish(TOPIC_CMD, self._cmd_to_ros(cmd))
         await self._send_safety()
+        await self._send_power()
+
+    async def _send_power(self, robot_id: str | None = None) -> None:
+        """Tell simulated robots whether they are on: the operator may have changed what the farm plan says.
+        `repeat`: no order of somebody's, so one that is at work carries on and reports its own state instead
+        (Webots may have run on while the twin had taken over). Real robots learn it from the heartbeat."""
+        for rid, st in (await fleet.get_fleet()).items():
+            if robot_id in (None, rid) and not fleet.is_real(st) and st.get("active") is not None:
+                await self.dispatch_command(Command(kind="set_active", robot_id=rid, payload={"active": bool(st["active"]), "repeat": True}))
 
     # ------------------------------------------------------------------ commands
     async def _command_loop(self) -> None:
@@ -386,6 +409,10 @@ class BridgeManager:
         await self._on_telemetry(frame)
 
     async def _ros_event(self, msg: dict) -> None:
+        if msg.get("kind") == "world_request":      # Webots came up after the farm was sent
+            if self.world:
+                await self._send_world_load()
+            return
         try:
             payload = json.loads(msg.get("payload_json") or "{}")
         except json.JSONDecodeError:
@@ -459,6 +486,7 @@ class BridgeManager:
         await events.handle_event(evt, self.farm_id)
         if evt.kind == "robot_online" and self.mode == "ros":
             await self._send_safety()
+            await self._send_power(evt.robot_id)
 
     async def _persist_loop(self) -> None:
         last_status = 0.0

@@ -25,7 +25,8 @@ event concerns (empty if none).
 | kind | emitted by | payload | backend effect |
 |---|---|---|---|
 | `world_loaded` | supervisor / twin | `{sections, source}` | log |
-| `robot_online` | robot controller at boot; the real-robot adapter also after a lost link | `{type, active, battery_pct, x, y, real?, session?}` | with `real: true` the robot comes up under manual control, keeps the on/off state the backend knows, and the rules for real robots apply (`docs/INTEGRATION.md`, section 5). Always: fail its in-flight missions, resolve its incidents, reset to idle at the reported position, send it the zones and an e-stop that is still engaged |
+| `world_request` | supervisor, every 3 s until a `world_load` has arrived | `{}` | sends the active farm again (not shown in the event stream) |
+| `robot_online` | robot controller at boot; the real-robot adapter also after a lost link | `{type, active, battery_pct, x, y, real?, session?}` | with `real: true` the robot comes up under manual control, and the rules for real robots apply (`docs/INTEGRATION.md`, section 5). Always: keep the on/off state the backend knows (the farm plan, or what the operator has set since) and tell a simulated robot with `set_active`; fail its in-flight missions, resolve its incidents, reset to idle at the reported position, send it the zones and an e-stop that is still engaged |
 | `section_seen` | supervisor / twin (UAV within `sensor_radius_m` + half a section; 20 s cooldown per section) | `{section, distance_m?, altitude_m?}` | the world model turns it into a noisy multispectral measurement (NDVI, CWSI, weeds, disease, yield estimate) stored on `sections` and pushed as `section` |
 | `mission_started` / `mission_complete` / `mission_failed` | robot | `{kind, reason?, kg?, section?, sections_observed?}` | mission lifecycle, robot status |
 | `seeded` / `fertilised` / `weeded` / `sprayed` / `harvested` | robot (end of the work pass) | `{section, crop}` | the world model applies the operation to the field truth; a harvest books a `yields` row only for crop that was ripe (`kg`, `was` added to the event) |
@@ -47,7 +48,7 @@ event concerns (empty if none).
 | `cancel`, `return_home` | `{mission_id?}` | robot; a `cancel` that names a mission which is not the running one is ignored |
 | `chaos` | `{fault, params, source}` | robot (motor jam locks a wheel, battery drop sets SoC, latency delays odometry, glitch biases localisation) |
 | `clear_fault` | `{recharge}` | robot; supervisor re-parks it at the dock when recharging |
-| `set_active` | `{active}` | robot (AGV power up/down) and supervisor (park) |
+| `set_active` | `{active, repeat?}` | robot (power up/down) and supervisor (parks a robot that goes off). Simulated robots are also told after every `robot_online` and `world_load`, with `repeat: true`: nobody ordered it, so a robot with a mission or a fault keeps its state and answers with `robot_power`, nothing is parked, and the real-robot adapter ignores it |
 | `set_irradiance` | `{irradiance, sim_hour}` | robots (passive solar skins) — broadcast by the supervisor every 5 s |
 | `field_state` | `{s: {section: [height_m, r, g, b, weeds]}}` (deltas, every 2 s) | supervisor paints the world model's crop |
 | `weather` | `{sun_elev, sun_az, light, sky, luminosity, fog_m, wet_tracks, hour}` (every 5 s) | supervisor sun/sky/haze; twin + supervisor bog vehicles down only on wet tracks |

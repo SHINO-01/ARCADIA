@@ -83,6 +83,14 @@ async def handle_event(evt: SimEvent, farm_id: str | None) -> None:
     await fleet.publish_dashboard({"t": "event", "event": evt.model_dump()})
 
 
+async def woken_for_a_tow(s, robot_id: str) -> bool:
+    """A simulated AGV sleeps between tows. One that was woken for a tow that is not finished goes back to sleep
+    when its simulator has started again: nothing else would ever switch it off."""
+    last = (await s.execute(select(Mission.kind, Mission.status).where(Mission.robot_id == robot_id, Mission.dispatched_at.is_not(None))
+                            .order_by(Mission.dispatched_at.desc()).limit(1))).first()
+    return last is not None and last.kind == "tow" and last.status != "done"
+
+
 async def _robot_online(evt: SimEvent) -> None:
     """A controller (re)booted: anything we believed it was doing is gone. Fail in-flight missions,
     close its incidents and reset it to a clean idle state so the dispatcher can use it again."""
@@ -93,11 +101,14 @@ async def _robot_online(evt: SimEvent) -> None:
     # route for this unit is planned from here, so a stale position must never survive a boot.
     pose = {k: float(evt.payload[k]) for k in ("x", "y") if evt.payload.get(k) is not None}
     async with session_scope() as s:
-        if real:        # the adapter does not remember that the operator switched the robot off; we do
-            known = (await fleet.real_robots()).get(evt.robot_id, {}).get("on")
-            if known is None:
-                known = (await s.execute(select(Robot.active).where(Robot.id == evt.robot_id))).scalar_one_or_none()
-            active = active if known is None else known
+        # A robot does not know whether it should be on: the farm plan says so, and the operator since. We remember.
+        known = (await fleet.real_robots()).get(evt.robot_id, {}).get("on") if real else None
+        if known is None:
+            known = (await s.execute(select(Robot.active).where(Robot.id == evt.robot_id))).scalar_one_or_none()
+        if not real and await woken_for_a_tow(s, evt.robot_id):
+            active = False
+        elif known is not None:
+            active = known
         await s.execute(update(Mission).where(Mission.robot_id == evt.robot_id,
                                               Mission.status.in_(("queued", "dispatched", "running")))
                         .values(status="failed", completed_at=_now(), result={"reason": "robot controller restarted"}))
